@@ -1,6 +1,6 @@
 {
-  "name": "FrikChange",
-  "description": "Réseau Communautaire & Service de mise en relation directe Maroc ⇄ Afrique entre particuliers pour petites annonces, contacts locaux et services de transport GP solidaire.",
+  "name": "CORIS REACTOR",
+  "description": "CORIS REACTOR — Plateforme P2P de mise en relation entre investisseurs de plusieurs start-up en Afrique francophone. Connecter les investisseurs. Faciliter les échanges.",
   "requestFramePermissions": [],
   "majorCapabilities": ["MAJOR_CAPABILITY_SERVER_SIDE_GEMINI_API"]
 }

@@ -6,6 +6,7 @@ import supportChatHandler from "./api/support-chat.js";
 import adminGenerateMarketingHandler from "./api/admin-generate-marketing.js";
 import adminPublishAnnouncementHandler from "./api/admin-publish-announcement.js";
 import analyticsHandler from "./api/analytics.js";
+import corisHandler from "./api/coris.js";
 
 dotenv.config();
 
@@ -51,6 +52,22 @@ app.all("/api/admin-publish-announcement", async (req, res) => {
 app.all("/api/analytics", async (req, res) => {
   try {
     await analyticsHandler(req, res);
+  } catch (err: any) {
+    res.status(500).json({ error: err.message });
+  }
+});
+
+app.all("/api/coris/*", async (req, res) => {
+  try {
+    await corisHandler(req, res);
+  } catch (err: any) {
+    res.status(500).json({ error: err.message });
+  }
+});
+
+app.all("/api/coris", async (req, res) => {
+  try {
+    await corisHandler(req, res);
   } catch (err: any) {
     res.status(500).json({ error: err.message });
   }
@@ -238,7 +255,7 @@ async function startServer() {
   }
 
   app.listen(PORT, "0.0.0.0", () => {
-    console.log(`[FrikChange Server] Démarré sur http://0.0.0.0:${PORT}`);
+    console.log(`[CORIS REACTOR Server] Démarré sur http://0.0.0.0:${PORT}`);
   });
 }
 
