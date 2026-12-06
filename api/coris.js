@@ -147,9 +147,11 @@ function getSupabaseConfig() {
 function getSupabaseAdminClient() {
   const { url, anonKey, serviceRoleKey, configured } = getSupabaseConfig();
   if (!configured) return null;
-  const key = serviceRoleKey || anonKey;
+  // Les opérations de données CORIS côté serveur exigent la clé service_role.
+  // Ne jamais utiliser anonKey ici : elle est soumise aux droits du navigateur/RLS.
+  if (!serviceRoleKey) return null;
   try {
-    return createClient(url, key, {
+    return createClient(url, serviceRoleKey, {
       auth: { autoRefreshToken: false, persistSession: false },
     });
   } catch {
