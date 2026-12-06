@@ -1,8 +1,9 @@
 import { useState, type FormEvent } from "react";
-import { ShieldCheck, Lock, ArrowRight, UserPlus, LogIn, X } from "lucide-react";
+import { ShieldCheck, Lock, ArrowRight, UserPlus, LogIn, X, AlertTriangle } from "lucide-react";
 import {
   corisRequest,
   getSupabaseClient,
+  initSupabaseFromConfig,
   setAuthToken,
 } from "../lib/api";
 import {
@@ -28,91 +29,65 @@ export default function AuthView({
   const [fullName, setFullName] = useState("");
   const [country, setCountry] = useState("Côte d'Ivoire");
   const [phone, setPhone] = useState("");
-  const [claimInitialAdmin, setClaimInitialAdmin] = useState(false);
   const [loading, setLoading] = useState(false);
   const [error, setError] = useState<string | null>(null);
   const [info, setInfo] = useState<string | null>(null);
+
+  const supabaseReady =
+    config.supabaseConfigured && Boolean(config.supabaseUrl && config.supabaseAnonKey);
 
   async function handleSubmit(e: FormEvent) {
     e.preventDefault();
     setError(null);
     setInfo(null);
+
+    const supabase = getSupabaseClient() || initSupabaseFromConfig(config);
+    if (!supabaseReady || !supabase) {
+      setError(
+        "La connexion Supabase du serveur n'est pas encore initialisée. Veuillez vérifier la configuration serveur."
+      );
+      return;
+    }
+
     setLoading(true);
-
     try {
-      const supabase = getSupabaseClient();
-
-      if (config.authMode === "supabase" && supabase) {
-        if (mode === "register") {
-          const { data, error: sbErr } = await supabase.auth.signUp({
-            email: email.trim(),
-            password,
-            options: {
-              data: {
-                full_name: fullName.trim(),
-                country,
-                phone: phone.trim(),
-              },
+      if (mode === "register") {
+        const { data, error: sbErr } = await supabase.auth.signUp({
+          email: email.trim(),
+          password,
+          options: {
+            data: {
+              full_name: fullName.trim(),
+              country,
+              phone: phone.trim(),
             },
-          });
-          if (sbErr) throw sbErr;
-          if (data.session?.access_token) {
-            setAuthToken(data.session.access_token);
-            const me = await corisRequest<{ user: CorisProfile }>("/auth/me");
-            onAuthenticated(me.user);
-          } else {
-            setInfo(
-              "Compte créé. Vérifiez votre boîte mail pour confirmer votre adresse puis connectez-vous."
-            );
-            setMode("login");
-          }
+          },
+        });
+        if (sbErr) throw sbErr;
+        if (data.session?.access_token) {
+          setAuthToken(data.session.access_token);
+          const me = await corisRequest<{ user: CorisProfile }>("/auth/me");
+          onAuthenticated(me.user);
         } else {
-          const { data, error: sbErr } = await supabase.auth.signInWithPassword({
-            email: email.trim(),
-            password,
-          });
-          if (sbErr) throw sbErr;
-          if (data.session?.access_token) {
-            setAuthToken(data.session.access_token);
-            const me = await corisRequest<{ user: CorisProfile }>("/auth/me");
-            onAuthenticated(me.user);
-          }
+          setInfo(
+            "Compte créé sur Supabase. Vérifiez votre boîte mail pour confirmer votre adresse puis connectez-vous."
+          );
+          setMode("login");
         }
       } else {
-        if (mode === "register") {
-          const res = await corisRequest<{ token: string; user: CorisProfile }>(
-            "/auth/register",
-            {
-              method: "POST",
-              body: JSON.stringify({
-                email: email.trim(),
-                password,
-                full_name: fullName.trim(),
-                country,
-                phone: phone.trim(),
-                claimInitialAdmin,
-              }),
-            }
-          );
-          setAuthToken(res.token);
-          onAuthenticated(res.user);
-        } else {
-          const res = await corisRequest<{ token: string; user: CorisProfile }>(
-            "/auth/login",
-            {
-              method: "POST",
-              body: JSON.stringify({
-                email: email.trim(),
-                password,
-              }),
-            }
-          );
-          setAuthToken(res.token);
-          onAuthenticated(res.user);
+        const { data, error: sbErr } = await supabase.auth.signInWithPassword({
+          email: email.trim(),
+          password,
+        });
+        if (sbErr) throw sbErr;
+        if (data.session?.access_token) {
+          setAuthToken(data.session.access_token);
+          const me = await corisRequest<{ user: CorisProfile }>("/auth/me");
+          onAuthenticated(me.user);
         }
       }
     } catch (err: any) {
-      setError(err?.message || "Impossible de finaliser l'authentification.");
+      setError(err?.message || "Impossible de finaliser l'authentification Supabase.");
     } finally {
       setLoading(false);
     }
@@ -124,7 +99,7 @@ export default function AuthView({
         <div className="mb-5 flex items-start justify-between">
           <div>
             <p className="text-xs font-semibold uppercase tracking-widest text-[#D4AF37]">
-              CORIS REACTOR · Accès Membre
+              CORIS REACTOR · Authentification Supabase
             </p>
             <h2 className="mt-1 text-xl font-bold text-white">
               {mode === "login"
@@ -143,6 +118,16 @@ export default function AuthView({
             </button>
           )}
         </div>
+
+        {!supabaseReady && (
+          <div className="mb-4 flex items-start gap-2 rounded-lg border border-amber-500/30 bg-amber-950/30 p-3 text-xs text-amber-200">
+            <AlertTriangle className="mt-0.5 h-4 w-4 shrink-0 text-amber-400" />
+            <span>
+              La configuration serveur Supabase est requise pour activer l&apos;inscription et
+              la connexion des membres.
+            </span>
+          </div>
+        )}
 
         <div className="mb-5 grid grid-cols-2 gap-2 rounded-lg border border-slate-800 bg-[#070D1D] p-1">
           <button
@@ -267,30 +252,9 @@ export default function AuthView({
             />
           </div>
 
-          {mode === "register" &&
-            config.authMode === "server_session" &&
-            !config.hasInitialAdmin && (
-              <label className="flex items-start gap-2.5 rounded-lg border border-[#D4AF37]/30 bg-[#D4AF37]/5 p-3 text-xs text-slate-200 cursor-pointer">
-                <input
-                  type="checkbox"
-                  checked={claimInitialAdmin}
-                  onChange={(e) => setClaimInitialAdmin(e.target.checked)}
-                  className="mt-0.5 rounded border-slate-600 accent-[#D4AF37]"
-                />
-                <span>
-                  <strong className="text-[#F59E0B]">
-                    Initialiser ce compte en tant que Super Administrateur
-                  </strong>
-                  <span className="mt-0.5 block text-slate-400">
-                    Option unique disponible avant la création du premier administrateur de la plateforme.
-                  </span>
-                </span>
-              </label>
-            )}
-
           <button
             type="submit"
-            disabled={loading}
+            disabled={loading || !supabaseReady}
             className="flex w-full items-center justify-center gap-2 rounded-lg bg-[#D4AF37] px-4 py-2.5 text-sm font-bold text-[#070D1D] transition hover:bg-[#E5C158] disabled:opacity-50 cursor-pointer"
           >
             {loading

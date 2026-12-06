@@ -1,16 +1,11 @@
-import crypto from "crypto";
-import fs from "fs";
-import path from "path";
 import { createClient } from "@supabase/supabase-js";
 
-const DATA_DIR = path.resolve(process.cwd(), "data");
-const STORE_FILE = path.join(DATA_DIR, "coris_store.json");
+const UUID_RE =
+  /^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$/i;
 
-// Secret HMAC éphémère ou via env pour les sessions locales (jamais de secret codé en dur)
-const PROCESS_SECRET =
-  process.env.CORIS_SESSION_SECRET ||
-  process.env.SUPABASE_SERVICE_ROLE_KEY ||
-  crypto.randomBytes(32).toString("hex");
+function isValidUuid(val) {
+  return typeof val === "string" && UUID_RE.test(val.trim());
+}
 
 export const TRANSACTION_STATUSES = [
   "En attente d'acceptation",
@@ -24,42 +19,7 @@ export const TRANSACTION_STATUSES = [
   "Annulée",
 ];
 
-const INITIAL_STARTUPS = [
-  {
-    id: "startup-reactor",
-    slug: "reactor",
-    name: "Reactor",
-    logo_url: "",
-    credit_type: "Crédit interne Reactor ($ Reactor)",
-    transfer_conditions:
-      "Transfert direct entre comptes Reactor dans l'application officielle Reactor via l'adresse email du destinataire.",
-    recipient_identifier_label: "Email du compte Reactor",
-    transferability_rules:
-      "Seuls les crédits internes Reactor transférables sont éligibles. Les recharges externes en USDT/USDC ne sont jamais automatiquement transférables et aucune conversion directe vers MLC n'existe.",
-    allows_internal_p2p: true,
-    external_recharge_non_transferable: true,
-    is_active: true,
-    created_at: new Date().toISOString(),
-  },
-  {
-    id: "startup-mlc",
-    slug: "mlc",
-    name: "MLC",
-    logo_url: "",
-    credit_type: "Crédit interne MLC ($ MLC)",
-    transfer_conditions:
-      "Transfert interne direct membre-à-membre dans l'application officielle MLC via l'email du bénéficiaire.",
-    recipient_identifier_label: "Email du compte MLC",
-    transferability_rules:
-      "Valable uniquement pour les crédits internes MLC marqués transférables. Toute recharge externe (USDT/USDC) demeure non transférable sauf mention officielle MLC. Aucun transfert direct MLC -> Reactor.",
-    allows_internal_p2p: true,
-    external_recharge_non_transferable: true,
-    is_active: true,
-    created_at: new Date().toISOString(),
-  },
-];
-
-const INITIAL_SETTINGS = {
+const DEFAULT_SETTINGS = {
   id: "default",
   intermediary_amount_threshold: 1000,
   intermediary_min_tx_threshold: 3,
@@ -71,93 +31,45 @@ const INITIAL_SETTINGS = {
   updated_at: new Date().toISOString(),
 };
 
-function ensureLocalStore() {
-  if (!fs.existsSync(DATA_DIR)) {
-    fs.mkdirSync(DATA_DIR, { recursive: true });
-  }
-  if (!fs.existsSync(STORE_FILE)) {
-    const initial = {
-      profiles: [],
-      auth_credentials: {}, // userId -> { salt, hash }
-      startups: INITIAL_STARTUPS,
-      offers: [],
-      transactions: [],
-      messages: [],
-      intermediaries: [],
-      disputes: [],
-      settings: INITIAL_SETTINGS,
-      audit_logs: [],
-    };
-    fs.writeFileSync(STORE_FILE, JSON.stringify(initial, null, 2), "utf-8");
-    return initial;
-  }
-  try {
-    const raw = fs.readFileSync(STORE_FILE, "utf-8");
-    const parsed = JSON.parse(raw);
-    if (!Array.isArray(parsed.startups) || parsed.startups.length === 0) {
-      parsed.startups = INITIAL_STARTUPS;
-    }
-    if (!parsed.settings) {
-      parsed.settings = INITIAL_SETTINGS;
-    }
-    parsed.profiles = parsed.profiles || [];
-    parsed.auth_credentials = parsed.auth_credentials || {};
-    parsed.offers = parsed.offers || [];
-    parsed.transactions = parsed.transactions || [];
-    parsed.messages = parsed.messages || [];
-    parsed.intermediaries = parsed.intermediaries || [];
-    parsed.disputes = parsed.disputes || [];
-    parsed.audit_logs = parsed.audit_logs || [];
-    return parsed;
-  } catch {
-    return {
-      profiles: [],
-      auth_credentials: {},
-      startups: INITIAL_STARTUPS,
-      offers: [],
-      transactions: [],
-      messages: [],
-      intermediaries: [],
-      disputes: [],
-      settings: INITIAL_SETTINGS,
-      audit_logs: [],
-    };
-  }
-}
+const PUBLIC_PROFILE_COLUMNS =
+  "id, full_name, country, role, kyc_status, is_suspended, verified_tx_count, dispute_count, reports_count, suspicious_flags, created_at";
 
-function saveLocalStore(store) {
-  if (!fs.existsSync(DATA_DIR)) {
-    fs.mkdirSync(DATA_DIR, { recursive: true });
-  }
-  fs.writeFileSync(STORE_FILE, JSON.stringify(store, null, 2), "utf-8");
-}
+const PUBLIC_OFFER_COLUMNS =
+  "id, creator_id, exchange_category, source_startup_id, available_amount, sought_asset_type, sought_startup_id, sought_fiat_currency, desired_amount, exchange_rate, country, terms, confirmed_transferable_internal, status, created_at, updated_at";
 
-function getSupabaseConfig() {
-  const url = process.env.SUPABASE_URL || process.env.VITE_SUPABASE_URL || "";
-  const anonKey =
-    process.env.SUPABASE_ANON_KEY || process.env.VITE_SUPABASE_ANON_KEY || "";
+const PUBLIC_INTERMEDIARY_COLUMNS =
+  "id, user_id, full_name, country, specialty, kyc_verified, status, max_recommended_amount, completed_interventions, created_at";
+
+function getSupabaseServerEnv() {
+  const url = process.env.SUPABASE_URL || "";
+  const anonKey = process.env.SUPABASE_ANON_KEY || "";
   const serviceRoleKey = process.env.SUPABASE_SERVICE_ROLE_KEY || "";
-  const configured =
-    Boolean(url) &&
-    Boolean(anonKey) &&
-    !url.includes("your-project.supabase.co");
-  return { url, anonKey, serviceRoleKey, configured };
+
+  const hasValidUrl = Boolean(url) && !url.includes("your-project.supabase.co");
+  const hasAnonKey = Boolean(anonKey) && anonKey !== "your-anon-key";
+  const hasServiceRoleKey =
+    Boolean(serviceRoleKey) && serviceRoleKey !== "your-service-role-key";
+
+  return {
+    url,
+    anonKey,
+    serviceRoleKey,
+    hasValidUrl,
+    hasAnonKey,
+    hasServiceRoleKey,
+    configured: hasValidUrl && hasAnonKey && hasServiceRoleKey,
+  };
 }
 
 function getSupabaseAdminClient() {
-  const { url, anonKey, serviceRoleKey, configured } = getSupabaseConfig();
-  if (!configured) return null;
-  const key = serviceRoleKey || anonKey;
-  try {
-    return createClient(url, key, {
-      auth: { autoRefreshToken: false, persistSession: false },
-    });
-  } catch {
-    return null;
-  }
+  const env = getSupabaseServerEnv();
+  if (!env.hasValidUrl || !env.hasServiceRoleKey) return null;
+  return createClient(env.url, env.serviceRoleKey, {
+    auth: { autoRefreshToken: false, persistSession: false },
+  });
 }
 
-async function checkSupabaseTablesAvailable(supabase) {
+async function checkSupabaseSchemaReady(supabase) {
   if (!supabase) return false;
   try {
     const { error } = await supabase
@@ -170,51 +82,7 @@ async function checkSupabaseTablesAvailable(supabase) {
   }
 }
 
-function hashPassword(password) {
-  const salt = crypto.randomBytes(16).toString("hex");
-  const hash = crypto.scryptSync(password, salt, 64).toString("hex");
-  return { salt, hash };
-}
-
-function verifyPassword(password, salt, expectedHash) {
-  const derived = crypto.scryptSync(password, salt, 64).toString("hex");
-  return crypto.timingSafeEqual(
-    Buffer.from(derived, "hex"),
-    Buffer.from(expectedHash, "hex")
-  );
-}
-
-function signLocalToken(payload) {
-  const data = Buffer.from(JSON.stringify(payload)).toString("base64url");
-  const sig = crypto
-    .createHmac("sha256", PROCESS_SECRET)
-    .update(data)
-    .digest("base64url");
-  return `coris.${data}.${sig}`;
-}
-
-function verifyLocalToken(token) {
-  if (!token || !token.startsWith("coris.")) return null;
-  const parts = token.split(".");
-  if (parts.length !== 3) return null;
-  const [, data, sig] = parts;
-  const expectedSig = crypto
-    .createHmac("sha256", PROCESS_SECRET)
-    .update(data)
-    .digest("base64url");
-  if (sig.length !== expectedSig.length) return null;
-  const ok = crypto.timingSafeEqual(Buffer.from(sig), Buffer.from(expectedSig));
-  if (!ok) return null;
-  try {
-    const payload = JSON.parse(Buffer.from(data, "base64url").toString("utf-8"));
-    if (payload.exp && Date.now() > payload.exp) return null;
-    return payload;
-  } catch {
-    return null;
-  }
-}
-
-// Vérifie les champs pour empêcher la collecte de mots de passe bancaires, clés privées ou seed phrases
+// Empêche la saisie de mots de passe bancaires, clés privées ou seed phrases
 function containsForbiddenSecretPromptOrValue(text) {
   if (!text || typeof text !== "string") return false;
   const lower = text.toLowerCase();
@@ -231,7 +99,6 @@ function containsForbiddenSecretPromptOrValue(text) {
   return forbiddenPatterns.some((re) => re.test(lower));
 }
 
-// Calcul dynamique et prudent de la réputation (Étape 9)
 export function computeReputation(profile) {
   const created = profile?.created_at ? new Date(profile.created_at) : new Date();
   const ageDays = Math.max(
@@ -260,7 +127,6 @@ export function computeReputation(profile) {
   if (reports > 0) warnings.push(`${reports} signalement(s)`);
   if (flags > 0) warnings.push("Activité marquée à surveiller");
 
-  // Jamais de confiance maximale basée uniquement sur le nombre de transactions
   let tier = "Nouveau membre";
   if (flags > 0 || disputes >= 2) {
     tier = "Sous vigilance";
@@ -292,6 +158,7 @@ export function computeReputation(profile) {
   };
 }
 
+// Projection publique stricte : jamais d'email, téléphone, ni référence KYC
 function sanitizePublicProfile(profile) {
   if (!profile) return null;
   return {
@@ -306,121 +173,6 @@ function sanitizePublicProfile(profile) {
   };
 }
 
-function appendLocalAuditLog(store, { actorId, actorEmail, action, targetTable, targetId, metadata }) {
-  store.audit_logs.unshift({
-    id: `audit-${crypto.randomUUID()}`,
-    actor_id: actorId || null,
-    actor_email: actorEmail || "",
-    action,
-    target_table: targetTable,
-    target_id: String(targetId || ""),
-    metadata: metadata || {},
-    created_at: new Date().toISOString(),
-  });
-  if (store.audit_logs.length > 500) {
-    store.audit_logs = store.audit_logs.slice(0, 500);
-  }
-}
-
-async function resolveCaller(req, store, supabase, useSupabaseTables) {
-  const authHeader = req.headers.authorization || "";
-  const token = authHeader.startsWith("Bearer ") ? authHeader.slice(7).trim() : "";
-  if (!token) return null;
-
-  // 1. Token local signé
-  if (token.startsWith("coris.")) {
-    const payload = verifyLocalToken(token);
-    if (!payload?.sub) return null;
-    const profile = store.profiles.find((p) => p.id === payload.sub);
-    if (!profile) return null;
-    return { mode: "local", user: profile };
-  }
-
-  // 2. Token JWT Supabase
-  if (supabase) {
-    try {
-      const { data, error } = await supabase.auth.getUser(token);
-      if (error || !data?.user) return null;
-      const sbUser = data.user;
-
-      if (useSupabaseTables) {
-        let { data: prof } = await supabase
-          .from("coris_profiles")
-          .select("*")
-          .eq("id", sbUser.id)
-          .maybeSingle();
-
-        if (!prof) {
-          const { count } = await supabase
-            .from("coris_profiles")
-            .select("id", { count: "exact", head: true })
-            .in("role", ["admin", "super_admin"]);
-          const isBootstrapAdmin =
-            count === 0 &&
-            process.env.CORIS_BOOTSTRAP_ADMIN_EMAIL &&
-            sbUser.email?.toLowerCase() ===
-              process.env.CORIS_BOOTSTRAP_ADMIN_EMAIL.toLowerCase();
-
-          const newProfile = {
-            id: sbUser.id,
-            email: sbUser.email || "",
-            full_name:
-              sbUser.user_metadata?.full_name ||
-              (sbUser.email ? sbUser.email.split("@")[0] : "Investisseur"),
-            country: sbUser.user_metadata?.country || "Côte d'Ivoire",
-            phone: sbUser.user_metadata?.phone || "",
-            role: isBootstrapAdmin ? "super_admin" : "member",
-            kyc_status: "unverified",
-          };
-          const { data: inserted } = await supabase
-            .from("coris_profiles")
-            .insert([newProfile])
-            .select()
-            .single();
-          prof = inserted || newProfile;
-        }
-        return { mode: "supabase", user: prof };
-      }
-
-      // Si Supabase Auth est actif mais que les tables coris_* ne sont pas encore migrées
-      let localProf = store.profiles.find((p) => p.id === sbUser.id || p.email === sbUser.email);
-      if (!localProf) {
-        const hasAdmin = store.profiles.some(
-          (p) => p.role === "admin" || p.role === "super_admin"
-        );
-        const isBootstrapAdmin =
-          !hasAdmin &&
-          process.env.CORIS_BOOTSTRAP_ADMIN_EMAIL &&
-          sbUser.email?.toLowerCase() ===
-            process.env.CORIS_BOOTSTRAP_ADMIN_EMAIL.toLowerCase();
-        localProf = {
-          id: sbUser.id,
-          email: sbUser.email || "",
-          full_name:
-            sbUser.user_metadata?.full_name ||
-            (sbUser.email ? sbUser.email.split("@")[0] : "Investisseur"),
-          country: sbUser.user_metadata?.country || "Côte d'Ivoire",
-          phone: sbUser.user_metadata?.phone || "",
-          role: isBootstrapAdmin ? "super_admin" : "member",
-          kyc_status: "unverified",
-          verified_tx_count: 0,
-          dispute_count: 0,
-          reports_count: 0,
-          suspicious_flags: 0,
-          is_suspended: false,
-          created_at: new Date().toISOString(),
-        };
-        store.profiles.push(localProf);
-        saveLocalStore(store);
-      }
-      return { mode: "local", user: localProf };
-    } catch {
-      return null;
-    }
-  }
-  return null;
-}
-
 function isAdminUser(user) {
   return Boolean(
     user &&
@@ -429,27 +181,141 @@ function isAdminUser(user) {
   );
 }
 
-function redactTransactionForViewer(tx, viewer, storeOrProfiles, startups) {
+async function getPlatformSettings(supabase) {
+  const { data } = await supabase
+    .from("coris_platform_settings")
+    .select("*")
+    .eq("id", "default")
+    .maybeSingle();
+  return data || DEFAULT_SETTINGS;
+}
+
+async function appendAuditLog(
+  supabase,
+  { actorId, actorEmail, action, targetTable, targetId, metadata }
+) {
+  try {
+    await supabase.from("coris_audit_logs").insert([
+      {
+        actor_id: actorId || null,
+        actor_email: actorEmail || "",
+        action,
+        target_table: targetTable,
+        target_id: String(targetId || ""),
+        metadata: metadata || {},
+      },
+    ]);
+  } catch (err) {
+    console.warn("[CORIS Audit] Log insert warning:", err?.message);
+  }
+}
+
+// Vérification stricte du JWT Supabase côté serveur uniquement
+async function resolveSupabaseCaller(req, supabase) {
+  const authHeader = req.headers.authorization || "";
+  const token = authHeader.startsWith("Bearer ") ? authHeader.slice(7).trim() : "";
+  if (!token) return null;
+
+  const { data, error } = await supabase.auth.getUser(token);
+  if (error || !data?.user) return null;
+  const sbUser = data.user;
+
+  const { data: existingProfile, error: profErr } = await supabase
+    .from("coris_profiles")
+    .select("*")
+    .eq("id", sbUser.id)
+    .maybeSingle();
+
+  if (profErr) {
+    console.warn("[CORIS Auth] Profile fetch warning:", profErr.message);
+    return null;
+  }
+
+  if (existingProfile) {
+    return existingProfile;
+  }
+
+  // Bootstrap sécurisé du profil lors de la première connexion Supabase Auth
+  let roleToAssign = "member";
+  const bootstrapEmail = (process.env.CORIS_BOOTSTRAP_ADMIN_EMAIL || "")
+    .trim()
+    .toLowerCase();
+  if (bootstrapEmail && sbUser.email?.toLowerCase() === bootstrapEmail) {
+    const { count } = await supabase
+      .from("coris_profiles")
+      .select("id", { count: "exact", head: true })
+      .in("role", ["admin", "super_admin"]);
+    if (count === 0) {
+      roleToAssign = "super_admin";
+    }
+  }
+
+  const newProfile = {
+    id: sbUser.id,
+    email: sbUser.email || "",
+    full_name:
+      sbUser.user_metadata?.full_name ||
+      (sbUser.email ? sbUser.email.split("@")[0] : "Investisseur"),
+    country: sbUser.user_metadata?.country || "Côte d'Ivoire",
+    phone: sbUser.user_metadata?.phone || "",
+    role: roleToAssign,
+    kyc_status: "unverified",
+  };
+
+  const { data: inserted, error: insErr } = await supabase
+    .from("coris_profiles")
+    .insert([newProfile])
+    .select("*")
+    .single();
+
+  if (insErr) {
+    // Gestion de concurrence si deux requêtes simultanées créent le profil
+    const { data: retry } = await supabase
+      .from("coris_profiles")
+      .select("*")
+      .eq("id", sbUser.id)
+      .maybeSingle();
+    return retry || null;
+  }
+
+  await appendAuditLog(supabase, {
+    actorId: inserted.id,
+    actorEmail: inserted.email,
+    action: roleToAssign === "super_admin" ? "BOOTSTRAP_ADMIN_PROFILE" : "CREATE_PROFILE",
+    targetTable: "coris_profiles",
+    targetId: inserted.id,
+    metadata: { country: inserted.country },
+  });
+
+  return inserted;
+}
+
+function redactTransactionForViewer(
+  tx,
+  viewer,
+  profilesMap,
+  startupsMap,
+  intermediariesMap
+) {
   const isSeller = viewer && tx.seller_id === viewer.id;
   const isBuyer = viewer && tx.buyer_id === viewer.id;
   const isAdmin = isAdminUser(viewer);
-  const intermediary = storeOrProfiles.intermediaries?.find(
-    (i) => i.id === tx.intermediary_id
-  );
+  const intermediary = tx.intermediary_id
+    ? intermediariesMap.get(tx.intermediary_id) || null
+    : null;
   const isAssignedIntermediary =
     viewer && intermediary && intermediary.user_id === viewer.id;
 
   const termsMutuallyConfirmed =
     Boolean(tx.seller_confirmed_terms) && Boolean(tx.buyer_confirmed_terms);
 
-  const sellerProfile = storeOrProfiles.profiles.find((p) => p.id === tx.seller_id);
-  const buyerProfile = storeOrProfiles.profiles.find((p) => p.id === tx.buyer_id);
-  const sourceStartup = startups.find((s) => s.id === tx.source_startup_id);
-
-  // Règle stricte Étape 6 & 7 : coordonnées révélées uniquement après acceptation & confirmation mutuelle
   const canSeePrivateDetails =
     termsMutuallyConfirmed &&
     (isSeller || isBuyer || isAdmin || isAssignedIntermediary);
+
+  const sellerProfile = profilesMap.get(tx.seller_id) || null;
+  const buyerProfile = profilesMap.get(tx.buyer_id) || null;
+  const sourceStartup = startupsMap.get(tx.source_startup_id) || null;
 
   return {
     id: tx.id,
@@ -459,7 +325,20 @@ function redactTransactionForViewer(tx, viewer, storeOrProfiles, startups) {
     seller_profile: sanitizePublicProfile(sellerProfile),
     buyer_profile: sanitizePublicProfile(buyerProfile),
     intermediary_id: tx.intermediary_id || null,
-    intermediary: intermediary || null,
+    intermediary: intermediary
+      ? {
+          id: intermediary.id,
+          user_id: intermediary.user_id,
+          full_name: intermediary.full_name,
+          country: intermediary.country,
+          specialty: intermediary.specialty,
+          kyc_verified: intermediary.kyc_verified,
+          status: intermediary.status,
+          max_recommended_amount: Number(intermediary.max_recommended_amount || 0),
+          completed_interventions: Number(intermediary.completed_interventions || 0),
+          created_at: intermediary.created_at,
+        }
+      : null,
     intermediary_required: Boolean(tx.intermediary_required),
     intermediary_trigger_reason: tx.intermediary_trigger_reason || "",
     intermediary_acknowledged_side: tx.intermediary_acknowledged_side || null,
@@ -490,157 +369,231 @@ function redactTransactionForViewer(tx, viewer, storeOrProfiles, startups) {
   };
 }
 
+async function hydrateTransaction(supabase, tx, viewer) {
+  const profileIds = [tx.seller_id, tx.buyer_id].filter(Boolean);
+  const [{ data: profs }, { data: startups }, { data: inters }] =
+    await Promise.all([
+      supabase
+        .from("coris_profiles")
+        .select(PUBLIC_PROFILE_COLUMNS)
+        .in("id", profileIds),
+      supabase
+        .from("coris_startups")
+        .select("id, name, slug, recipient_identifier_label"),
+      tx.intermediary_id
+        ? supabase
+            .from("coris_intermediaries")
+            .select(PUBLIC_INTERMEDIARY_COLUMNS)
+            .eq("id", tx.intermediary_id)
+        : Promise.resolve({ data: [] }),
+    ]);
+
+  const profilesMap = new Map((profs || []).map((p) => [p.id, p]));
+  const startupsMap = new Map((startups || []).map((s) => [s.id, s]));
+  const intermediariesMap = new Map((inters || []).map((i) => [i.id, i]));
+  return redactTransactionForViewer(
+    tx,
+    viewer,
+    profilesMap,
+    startupsMap,
+    intermediariesMap
+  );
+}
+
 export default async function corisHandler(req, res) {
   res.setHeader("Content-Type", "application/json");
+  res.setHeader("Cache-Control", "no-store");
 
-  const subPath = (req.path || req.url || "").replace(/^\/api\/coris/, "").split("?")[0] || "/";
+  const subPath =
+    (req.path || req.url || "").replace(/^\/api\/coris/, "").split("?")[0] || "/";
   const method = req.method.toUpperCase();
 
-  const sbConfig = getSupabaseConfig();
+  const env = getSupabaseServerEnv();
   const supabase = getSupabaseAdminClient();
-  const useSupabaseTables = await checkSupabaseTablesAvailable(supabase);
-  const store = ensureLocalStore();
+  const schemaReady = await checkSupabaseSchemaReady(supabase);
 
   // -------------------------------------------------------------------------
-  // 1. CONFIGURATION PUBLIQUE (jamais de SERVICE_ROLE_KEY exposée)
+  // 1. CONFIGURATION PUBLIQUE (jamais de SUPABASE_SERVICE_ROLE_KEY exposée)
   // -------------------------------------------------------------------------
   if (method === "GET" && subPath === "/config") {
+    let settings = DEFAULT_SETTINGS;
+    if (supabase && schemaReady) {
+      settings = await getPlatformSettings(supabase);
+    }
     return res.status(200).json({
       platformName: "CORIS REACTOR",
       signature: "Connecter les investisseurs. Faciliter les échanges.",
-      supabaseConfigured: sbConfig.configured,
-      supabaseUrl: sbConfig.configured ? sbConfig.url : null,
-      supabaseAnonKey: sbConfig.configured ? sbConfig.anonKey : null,
-      supabaseSchemaReady: useSupabaseTables,
-      authMode: sbConfig.configured ? "supabase" : "server_session",
-      hasInitialAdmin: store.profiles.some(
-        (p) => p.role === "admin" || p.role === "super_admin"
-      ),
+      supabaseConfigured: env.configured,
+      supabaseUrl: env.hasValidUrl ? env.url : null,
+      supabaseAnonKey: env.hasAnonKey ? env.anonKey : null,
+      supabaseSchemaReady: schemaReady,
+      authMode: "supabase",
       transactionStatuses: TRANSACTION_STATUSES,
       settings: {
-        intermediary_amount_threshold: store.settings.intermediary_amount_threshold,
-        intermediary_min_tx_threshold: store.settings.intermediary_min_tx_threshold,
-        max_unverified_amount: store.settings.max_unverified_amount,
-        commissions_enabled: Boolean(store.settings.commissions_enabled),
-        commission_rate_percent: Number(store.settings.commission_rate_percent || 0),
-        maintenance_mode: Boolean(store.settings.maintenance_mode),
+        intermediary_amount_threshold: Number(settings.intermediary_amount_threshold),
+        intermediary_min_tx_threshold: Number(settings.intermediary_min_tx_threshold),
+        max_unverified_amount: Number(settings.max_unverified_amount),
+        require_independent_verification_crypto: Boolean(
+          settings.require_independent_verification_crypto
+        ),
+        commissions_enabled: Boolean(settings.commissions_enabled),
+        commission_rate_percent: Number(settings.commission_rate_percent || 0),
+        maintenance_mode: Boolean(settings.maintenance_mode),
       },
     });
   }
 
-  // -------------------------------------------------------------------------
-  // 2. AUTHENTIFICATION LOCALE SÉCURISÉE (quand Supabase Auth n'est pas configuré)
-  // -------------------------------------------------------------------------
-  if (method === "POST" && subPath === "/auth/register") {
-    const { email, password, full_name, country, phone, claimInitialAdmin } =
-      req.body || {};
-    if (!email || !password || !full_name) {
-      return res
-        .status(400)
-        .json({ error: "Email, nom complet et mot de passe requis." });
-    }
-    if (String(password).length < 8) {
-      return res
-        .status(400)
-        .json({ error: "Le mot de passe doit contenir au moins 8 caractères." });
-    }
-    const normalizedEmail = String(email).trim().toLowerCase();
-    if (store.profiles.some((p) => p.email.toLowerCase() === normalizedEmail)) {
-      return res
-        .status(409)
-        .json({ error: "Un compte existe déjà avec cette adresse email." });
-    }
-
-    const hasExistingAdmin = store.profiles.some(
-      (p) => p.role === "admin" || p.role === "super_admin"
-    );
-    const assignedRole =
-      !hasExistingAdmin && claimInitialAdmin === true ? "super_admin" : "member";
-
-    const id = `user-${crypto.randomUUID()}`;
-    const cred = hashPassword(String(password));
-    const profile = {
-      id,
-      email: normalizedEmail,
-      full_name: String(full_name).trim(),
-      country: String(country || "Côte d'Ivoire").trim(),
-      phone: String(phone || "").trim(),
-      role: assignedRole,
-      kyc_status: "unverified",
-      kyc_document_ref: "",
-      verified_tx_count: 0,
-      dispute_count: 0,
-      reports_count: 0,
-      suspicious_flags: 0,
-      is_suspended: false,
-      created_at: new Date().toISOString(),
-    };
-
-    store.profiles.push(profile);
-    store.auth_credentials[id] = cred;
-    appendLocalAuditLog(store, {
-      actorId: id,
-      actorEmail: normalizedEmail,
-      action: assignedRole === "super_admin" ? "REGISTER_INITIAL_ADMIN" : "REGISTER_MEMBER",
-      targetTable: "coris_profiles",
-      targetId: id,
-      metadata: { country: profile.country },
+  // Exiger Supabase configuré et tables migrées pour toutes les routes CORIS
+  if (!supabase || !env.configured) {
+    return res.status(503).json({
+      error:
+        "Configuration serveur Supabase incomplète. Vérifiez SUPABASE_URL, SUPABASE_ANON_KEY et SUPABASE_SERVICE_ROLE_KEY dans les variables d'environnement serveur.",
     });
-    saveLocalStore(store);
-
-    const token = signLocalToken({
-      sub: id,
-      email: normalizedEmail,
-      role: assignedRole,
-      exp: Date.now() + 1000 * 60 * 60 * 24 * 7,
-    });
-
-    return res.status(201).json({
-      token,
-      user: { ...profile, reputation: computeReputation(profile) },
+  }
+  if (!schemaReady) {
+    return res.status(503).json({
+      error:
+        "Tables Supabase CORIS REACTOR non initialisées. Appliquez la migration SQL coris_* sur votre projet Supabase.",
     });
   }
 
-  if (method === "POST" && subPath === "/auth/login") {
-    const { email, password } = req.body || {};
-    if (!email || !password) {
-      return res.status(400).json({ error: "Email et mot de passe requis." });
-    }
-    const normalizedEmail = String(email).trim().toLowerCase();
-    const profile = store.profiles.find(
-      (p) => p.email.toLowerCase() === normalizedEmail
-    );
-    const cred = profile ? store.auth_credentials[profile.id] : null;
-    if (!profile || !cred || !verifyPassword(String(password), cred.salt, cred.hash)) {
-      return res.status(401).json({ error: "Identifiants invalides." });
-    }
-    if (profile.is_suspended) {
-      return res.status(403).json({
-        error: "Ce compte est suspendu par l'administration. Contactez l'assistance.",
-      });
-    }
+  // -------------------------------------------------------------------------
+  // 2. ROUTES PUBLIQUES DE LECTURE (avec filtrage strict des données sensibles)
+  // -------------------------------------------------------------------------
+  const currentUser = await resolveSupabaseCaller(req, supabase);
 
-    const token = signLocalToken({
-      sub: profile.id,
-      email: profile.email,
-      role: profile.role,
-      exp: Date.now() + 1000 * 60 * 60 * 24 * 7,
+  if (method === "GET" && subPath === "/startups") {
+    const { data, error } = await supabase
+      .from("coris_startups")
+      .select("*")
+      .eq("is_active", true)
+      .order("created_at", { ascending: true });
+    if (error) return res.status(500).json({ error: error.message });
+    return res.status(200).json({ startups: data || [] });
+  }
+
+  if (method === "GET" && subPath === "/intermediaries") {
+    const [interRes, settings] = await Promise.all([
+      supabase
+        .from("coris_intermediaries")
+        .select(PUBLIC_INTERMEDIARY_COLUMNS)
+        .eq("status", "active")
+        .order("completed_interventions", { ascending: false }),
+      getPlatformSettings(supabase),
+    ]);
+    if (interRes.error) {
+      return res.status(500).json({ error: interRes.error.message });
+    }
+    return res.status(200).json({
+      intermediaries: interRes.data || [],
+      thresholds: {
+        amount_threshold: Number(settings.intermediary_amount_threshold),
+        min_tx_threshold: Number(settings.intermediary_min_tx_threshold),
+      },
     });
+  }
+
+  if (method === "GET" && subPath === "/offers") {
+    const { category, sourceStartupId, soughtAssetType, country } = req.query || {};
+    let query = supabase
+      .from("coris_offers")
+      .select(PUBLIC_OFFER_COLUMNS)
+      .eq("status", "active")
+      .order("created_at", { ascending: false });
+
+    if (category) query = query.eq("exchange_category", String(category));
+    if (sourceStartupId)
+      query = query.eq("source_startup_id", String(sourceStartupId));
+    if (soughtAssetType)
+      query = query.eq("sought_asset_type", String(soughtAssetType));
+    if (country) query = query.ilike("country", String(country));
+
+    const { data: offersData, error: offersErr } = await query;
+    if (offersErr) return res.status(500).json({ error: offersErr.message });
+
+    const creatorIds = [...new Set((offersData || []).map((o) => o.creator_id))];
+    const [{ data: creators }, { data: startups }] = await Promise.all([
+      creatorIds.length > 0
+        ? supabase
+            .from("coris_profiles")
+            .select(PUBLIC_PROFILE_COLUMNS)
+            .in("id", creatorIds)
+        : Promise.resolve({ data: [] }),
+      supabase.from("coris_startups").select("*"),
+    ]);
+
+    const creatorsMap = new Map((creators || []).map((c) => [c.id, c]));
+    const startupsMap = new Map((startups || []).map((s) => [s.id, s]));
+
+    // Aucun email, téléphone, KYC ni private_receiving_details sur les annonces publiques
+    const publicOffers = (offersData || []).map((o) => ({
+      id: o.id,
+      creator_id: o.creator_id,
+      creator: sanitizePublicProfile(creatorsMap.get(o.creator_id)),
+      exchange_category: o.exchange_category,
+      source_startup_id: o.source_startup_id,
+      source_startup: startupsMap.get(o.source_startup_id) || null,
+      available_amount: Number(o.available_amount),
+      sought_asset_type: o.sought_asset_type,
+      sought_startup_id: o.sought_startup_id || null,
+      sought_startup: o.sought_startup_id
+        ? startupsMap.get(o.sought_startup_id) || null
+        : null,
+      sought_fiat_currency: o.sought_fiat_currency || "",
+      desired_amount: Number(o.desired_amount),
+      exchange_rate: o.exchange_rate,
+      country: o.country,
+      terms: o.terms,
+      confirmed_transferable_internal: Boolean(o.confirmed_transferable_internal),
+      status: o.status,
+      created_at: o.created_at,
+      is_mine: Boolean(currentUser && o.creator_id === currentUser.id),
+    }));
+
+    return res.status(200).json({ offers: publicOffers });
+  }
+
+  if (method === "GET" && subPath === "/dashboard-summary") {
+    const [stCount, offCount, txCount, intCount, settings] = await Promise.all([
+      supabase
+        .from("coris_startups")
+        .select("id", { count: "exact", head: true })
+        .eq("is_active", true),
+      supabase
+        .from("coris_offers")
+        .select("id", { count: "exact", head: true })
+        .eq("status", "active"),
+      supabase
+        .from("coris_transactions")
+        .select("id", { count: "exact", head: true })
+        .eq("status", "Terminée"),
+      supabase
+        .from("coris_intermediaries")
+        .select("id", { count: "exact", head: true })
+        .eq("status", "active"),
+      getPlatformSettings(supabase),
+    ]);
 
     return res.status(200).json({
-      token,
-      user: { ...profile, reputation: computeReputation(profile) },
+      activeStartupsCount: stCount.count || 0,
+      activeOffersCount: offCount.count || 0,
+      completedTransactionsCount: txCount.count || 0,
+      activeIntermediariesCount: intCount.count || 0,
+      commissionsEnabled: Boolean(settings.commissions_enabled),
+      commissionRatePercent: Number(settings.commission_rate_percent || 0),
     });
   }
 
-  // Résoudre l'utilisateur appelant
-  const caller = await resolveCaller(req, store, supabase, useSupabaseTables);
-  const currentUser = caller?.user || null;
+  // -------------------------------------------------------------------------
+  // 3. AUTHENTIFICATION & PROFIL UTILISATEUR (JWT Supabase vérifié)
+  // -------------------------------------------------------------------------
+  if (!currentUser) {
+    return res.status(401).json({
+      error: "Authentification Supabase valide requise.",
+    });
+  }
 
   if (method === "GET" && subPath === "/auth/me") {
-    if (!currentUser) {
-      return res.status(401).json({ error: "Non authentifié." });
-    }
     return res.status(200).json({
       user: {
         ...currentUser,
@@ -649,178 +602,109 @@ export default async function corisHandler(req, res) {
     });
   }
 
-  // -------------------------------------------------------------------------
-  // 3. DONNÉES PUBLIQUES : START-UP & INTERMÉDIAIRES & MARKETPLACE
-  // -------------------------------------------------------------------------
-  if (method === "GET" && subPath === "/startups") {
-    if (useSupabaseTables) {
-      const { data } = await supabase
-        .from("coris_startups")
-        .select("*")
-        .eq("is_active", true)
-        .order("created_at", { ascending: true });
-      if (data && data.length > 0) {
-        return res.status(200).json({ startups: data });
-      }
-    }
-    return res.status(200).json({
-      startups: store.startups.filter((s) => s.is_active),
-    });
-  }
-
-  if (method === "GET" && subPath === "/intermediaries") {
-    const active = store.intermediaries.filter((i) => i.status === "active");
-    return res.status(200).json({
-      intermediaries: active,
-      thresholds: {
-        amount_threshold: store.settings.intermediary_amount_threshold,
-        min_tx_threshold: store.settings.intermediary_min_tx_threshold,
-      },
-    });
-  }
-
-  if (method === "GET" && subPath === "/offers") {
-    const { category, sourceStartupId, soughtAssetType, country } = req.query || {};
-    let list = store.offers.filter((o) => o.status === "active");
-    if (category) list = list.filter((o) => o.exchange_category === category);
-    if (sourceStartupId)
-      list = list.filter((o) => o.source_startup_id === sourceStartupId);
-    if (soughtAssetType)
-      list = list.filter((o) => o.sought_asset_type === soughtAssetType);
-    if (country)
-      list = list.filter(
-        (o) => o.country.toLowerCase() === String(country).toLowerCase()
-      );
-
-    // Projection publique stricte : JAMAIS d'email start-up ni de coordonnées bancaires/crypto
-    const publicOffers = list
-      .sort((a, b) => new Date(b.created_at) - new Date(a.created_at))
-      .map((o) => {
-        const creator = store.profiles.find((p) => p.id === o.creator_id);
-        const sourceStartup = store.startups.find((s) => s.id === o.source_startup_id);
-        const soughtStartup = o.sought_startup_id
-          ? store.startups.find((s) => s.id === o.sought_startup_id)
-          : null;
-        return {
-          id: o.id,
-          creator_id: o.creator_id,
-          creator: sanitizePublicProfile(creator),
-          exchange_category: o.exchange_category,
-          source_startup_id: o.source_startup_id,
-          source_startup: sourceStartup || null,
-          available_amount: Number(o.available_amount),
-          sought_asset_type: o.sought_asset_type,
-          sought_startup_id: o.sought_startup_id || null,
-          sought_startup: soughtStartup || null,
-          sought_fiat_currency: o.sought_fiat_currency || "",
-          desired_amount: Number(o.desired_amount),
-          exchange_rate: o.exchange_rate,
-          country: o.country,
-          terms: o.terms,
-          confirmed_transferable_internal: true,
-          status: o.status,
-          created_at: o.created_at,
-          // Si c'est le créateur lui-même qui consulte, il voit un aperçu masqué de ses propres coordonnées
-          is_mine: Boolean(currentUser && o.creator_id === currentUser.id),
-        };
-      });
-
-    return res.status(200).json({ offers: publicOffers });
-  }
-
-  // Statistiques publiques d'accueil
-  if (method === "GET" && subPath === "/dashboard-summary") {
-    return res.status(200).json({
-      activeStartupsCount: store.startups.filter((s) => s.is_active).length,
-      activeOffersCount: store.offers.filter((o) => o.status === "active").length,
-      completedTransactionsCount: store.transactions.filter(
-        (t) => t.status === "Terminée"
-      ).length,
-      activeIntermediariesCount: store.intermediaries.filter(
-        (i) => i.status === "active"
-      ).length,
-      commissionsEnabled: Boolean(store.settings.commissions_enabled),
-      commissionRatePercent: Number(store.settings.commission_rate_percent || 0),
-    });
-  }
-
-  // -------------------------------------------------------------------------
-  // TOUTES LES ROUTES SUIVANTES EXIGENT UNE AUTHENTIFICATION VALIDE
-  // -------------------------------------------------------------------------
-  if (!currentUser) {
-    return res.status(401).json({
-      error: "Connexion requise pour accéder à cet espace sécurisé.",
-    });
-  }
   if (currentUser.is_suspended) {
     return res.status(403).json({
-      error: "Votre compte est actuellement suspendu.",
+      error: "Ce compte est actuellement suspendu par l'administration.",
     });
   }
 
-  // -------------------------------------------------------------------------
-  // 4. PROFIL & VÉRIFICATION KYC (Étape 7 & 9)
-  // -------------------------------------------------------------------------
   if (method === "PATCH" && subPath === "/profile") {
+    // Liste blanche stricte : impossible de modifier role, kyc_status, verified_tx_count, is_suspended
     const { full_name, country, phone } = req.body || {};
-    const target = store.profiles.find((p) => p.id === currentUser.id);
-    if (!target) return res.status(404).json({ error: "Profil introuvable." });
-    if (full_name) target.full_name = String(full_name).trim();
-    if (country) target.country = String(country).trim();
-    if (phone !== undefined) target.phone = String(phone).trim();
-    target.updated_at = new Date().toISOString();
-    saveLocalStore(store);
+    const updates = { updated_at: new Date().toISOString() };
+    if (full_name && String(full_name).trim()) {
+      updates.full_name = String(full_name).trim();
+    }
+    if (country && String(country).trim()) {
+      updates.country = String(country).trim();
+    }
+    if (phone !== undefined) {
+      updates.phone = String(phone).trim();
+    }
+
+    const { data, error } = await supabase
+      .from("coris_profiles")
+      .update(updates)
+      .eq("id", currentUser.id)
+      .select("*")
+      .single();
+
+    if (error) return res.status(500).json({ error: error.message });
     return res.status(200).json({
-      user: { ...target, reputation: computeReputation(target) },
+      user: { ...data, reputation: computeReputation(data) },
     });
   }
 
   if (method === "POST" && subPath === "/profile/kyc") {
+    if (currentUser.kyc_status === "verified") {
+      return res.status(400).json({ error: "Identité déjà vérifiée." });
+    }
     const { documentType, documentRef, country } = req.body || {};
     if (!documentType || !documentRef) {
-      return res
-        .status(400)
-        .json({ error: "Type de document et référence requis pour la vérification." });
+      return res.status(400).json({
+        error: "Type de document et référence requis pour la vérification.",
+      });
     }
-    const target = store.profiles.find((p) => p.id === currentUser.id);
-    if (!target) return res.status(404).json({ error: "Profil introuvable." });
-    target.kyc_status = "pending";
-    target.kyc_document_ref = `${String(documentType).trim()}: ${String(documentRef).trim()}`;
-    if (country) target.country = String(country).trim();
-    target.kyc_submitted_at = new Date().toISOString();
-    appendLocalAuditLog(store, {
+    const updates = {
+      kyc_status: "pending",
+      kyc_document_ref: `${String(documentType).trim()}: ${String(documentRef).trim()}`,
+      kyc_submitted_at: new Date().toISOString(),
+      updated_at: new Date().toISOString(),
+    };
+    if (country && String(country).trim()) {
+      updates.country = String(country).trim();
+    }
+
+    const { data, error } = await supabase
+      .from("coris_profiles")
+      .update(updates)
+      .eq("id", currentUser.id)
+      .neq("kyc_status", "verified")
+      .select("*")
+      .single();
+
+    if (error) return res.status(500).json({ error: error.message });
+
+    await appendAuditLog(supabase, {
       actorId: currentUser.id,
       actorEmail: currentUser.email,
       action: "SUBMIT_KYC",
       targetTable: "coris_profiles",
       targetId: currentUser.id,
-      metadata: { documentType },
+      metadata: { documentType: String(documentType).trim() },
     });
-    saveLocalStore(store);
+
     return res.status(200).json({
-      user: { ...target, reputation: computeReputation(target) },
+      user: { ...data, reputation: computeReputation(data) },
     });
   }
 
   // -------------------------------------------------------------------------
-  // 5. PUBLICATION & GESTION DES OFFRES (Étapes 4, 5, 6)
+  // 4. MES OFFRES & PUBLICATION (règles métier strictes)
   // -------------------------------------------------------------------------
   if (method === "GET" && subPath === "/my-offers") {
-    const mine = store.offers
-      .filter((o) => o.creator_id === currentUser.id)
-      .sort((a, b) => new Date(b.created_at) - new Date(a.created_at))
-      .map((o) => {
-        const sourceStartup = store.startups.find((s) => s.id === o.source_startup_id);
-        const soughtStartup = o.sought_startup_id
-          ? store.startups.find((s) => s.id === o.sought_startup_id)
-          : null;
-        return {
-          ...o,
-          source_startup: sourceStartup || null,
-          sought_startup: soughtStartup || null,
-        };
-      });
-    return res.status(200).json({ offers: mine });
+    const [{ data: mine, error }, { data: startups }] = await Promise.all([
+      supabase
+        .from("coris_offers")
+        .select(PUBLIC_OFFER_COLUMNS)
+        .eq("creator_id", currentUser.id)
+        .order("created_at", { ascending: false }),
+      supabase.from("coris_startups").select("*"),
+    ]);
+    if (error) return res.status(500).json({ error: error.message });
+    const startupsMap = new Map((startups || []).map((s) => [s.id, s]));
+
+    return res.status(200).json({
+      offers: (mine || []).map((o) => ({
+        ...o,
+        available_amount: Number(o.available_amount),
+        desired_amount: Number(o.desired_amount),
+        source_startup: startupsMap.get(o.source_startup_id) || null,
+        sought_startup: o.sought_startup_id
+          ? startupsMap.get(o.sought_startup_id) || null
+          : null,
+      })),
+    });
   }
 
   if (method === "POST" && subPath === "/offers") {
@@ -839,28 +723,33 @@ export default async function corisHandler(req, res) {
       private_receiving_details,
     } = req.body || {};
 
-    // Règle impérative Étape 5 : distinction crédits internes transférables vs recharge externe
     if (confirmed_transferable_internal !== true) {
       return res.status(400).json({
         error:
-          "Confirmation obligatoire : vous devez attester que vos crédits sont des crédits internes transférables et non une recharge externe USDT/USDC.",
+          "Confirmation obligatoire : attestez qu'il s'agit de crédits internes transférables et non d'une recharge externe USDT/USDC.",
       });
     }
 
-    // Règle impérative Étape 4 : uniquement 2 catégories autorisées
     if (
       exchange_category !== "internal_to_internal" &&
       exchange_category !== "internal_to_external"
     ) {
       return res.status(400).json({
         error:
-          "Catégorie d'échange invalide. Seuls les échanges Crédit interne ↔ Crédit interne et Crédit interne ↔ Liquidité externe sont autorisés.",
+          "Catégorie invalide. Seuls Crédit interne ↔ Crédit interne et Crédit interne ↔ Liquidité externe sont autorisés.",
       });
     }
 
-    const sourceStartup = store.startups.find(
-      (s) => s.id === source_startup_id && s.is_active
-    );
+    const [{ data: sourceStartup }, settings] = await Promise.all([
+      supabase
+        .from("coris_startups")
+        .select("*")
+        .eq("id", String(source_startup_id || ""))
+        .eq("is_active", true)
+        .maybeSingle(),
+      getPlatformSettings(supabase),
+    ]);
+
     if (!sourceStartup || !sourceStartup.allows_internal_p2p) {
       return res.status(400).json({
         error: "Start-up source invalide ou non éligible au P2P interne.",
@@ -869,24 +758,31 @@ export default async function corisHandler(req, res) {
 
     const availNum = Number(available_amount);
     const desiredNum = Number(desired_amount);
-    if (!Number.isFinite(availNum) || availNum <= 0 || !Number.isFinite(desiredNum) || desiredNum <= 0) {
-      return res.status(400).json({ error: "Les montants doivent être strictement positifs." });
-    }
-
-    // Plafond pour comptes non vérifiés KYC
     if (
-      currentUser.kyc_status !== "verified" &&
-      availNum > Number(store.settings.max_unverified_amount || 300)
+      !Number.isFinite(availNum) ||
+      availNum <= 0 ||
+      !Number.isFinite(desiredNum) ||
+      desiredNum <= 0
     ) {
       return res.status(400).json({
-        error: `Compte non vérifié KYC : le montant maximum par offre est limité à ${store.settings.max_unverified_amount} $. Complétez votre vérification d'identité dans Profil.`,
+        error: "Les montants doivent être strictement positifs.",
+      });
+    }
+
+    if (
+      currentUser.kyc_status !== "verified" &&
+      availNum > Number(settings.max_unverified_amount || 300)
+    ) {
+      return res.status(400).json({
+        error: `Compte non vérifié KYC : le montant maximum par offre est limité à ${settings.max_unverified_amount} $.`,
       });
     }
 
     if (exchange_category === "internal_to_internal") {
       if (sought_asset_type !== "STARTUP" || !sought_startup_id) {
         return res.status(400).json({
-          error: "Sélectionnez la start-up recherchée pour un échange Crédit interne ↔ Crédit interne.",
+          error:
+            "Sélectionnez la start-up recherchée pour un échange Crédit interne ↔ Crédit interne.",
         });
       }
       if (sought_startup_id === source_startup_id) {
@@ -894,14 +790,16 @@ export default async function corisHandler(req, res) {
           error: "La start-up recherchée doit être différente de la start-up source.",
         });
       }
-      const soughtStartup = store.startups.find(
-        (s) => s.id === sought_startup_id && s.is_active
-      );
+      const { data: soughtStartup } = await supabase
+        .from("coris_startups")
+        .select("id")
+        .eq("id", String(sought_startup_id))
+        .eq("is_active", true)
+        .maybeSingle();
       if (!soughtStartup) {
         return res.status(400).json({ error: "Start-up cible introuvable." });
       }
     } else {
-      // internal_to_external : uniquement USDT, USDC ou FIAT
       if (!["USDT", "USDC", "FIAT"].includes(sought_asset_type)) {
         return res.status(400).json({
           error:
@@ -910,7 +808,7 @@ export default async function corisHandler(req, res) {
       }
       if (sought_asset_type === "FIAT" && !sought_fiat_currency) {
         return res.status(400).json({
-          error: "Précisez la devise fiat souhaitée (ex: FCFA XOF, FCFA XAF, MAD).",
+          error: "Précisez la devise fiat souhaitée.",
         });
       }
     }
@@ -929,17 +827,17 @@ export default async function corisHandler(req, res) {
     if (!private_receiving_details || !private_receiving_details.receiving_target) {
       return res.status(400).json({
         error:
-          "Veuillez renseigner vos coordonnées de réception (email start-up cible, adresse USDT/USDC ou coordonnées Mobile Money/bancaires). Elles resteront strictement masquées jusqu'à confirmation mutuelle.",
+          "Veuillez renseigner vos coordonnées de réception. Elles restent masquées jusqu'à confirmation mutuelle.",
       });
     }
 
-    const newOffer = {
-      id: `offer-${crypto.randomUUID()}`,
+    const insertPayload = {
       creator_id: currentUser.id,
       exchange_category,
       source_startup_id,
       available_amount: availNum,
-      sought_asset_type,
+      sought_asset_type:
+        exchange_category === "internal_to_internal" ? "STARTUP" : sought_asset_type,
       sought_startup_id:
         exchange_category === "internal_to_internal" ? sought_startup_id : null,
       sought_fiat_currency:
@@ -959,84 +857,133 @@ export default async function corisHandler(req, res) {
         note: String(private_receiving_details.note || "").trim(),
       },
       status: "active",
-      created_at: new Date().toISOString(),
-      updated_at: new Date().toISOString(),
     };
 
-    store.offers.unshift(newOffer);
-    appendLocalAuditLog(store, {
+    const { data: createdOffer, error: insErr } = await supabase
+      .from("coris_offers")
+      .insert([insertPayload])
+      .select(PUBLIC_OFFER_COLUMNS)
+      .single();
+
+    if (insErr) return res.status(500).json({ error: insErr.message });
+
+    await appendAuditLog(supabase, {
       actorId: currentUser.id,
       actorEmail: currentUser.email,
       action: "CREATE_OFFER",
       targetTable: "coris_offers",
-      targetId: newOffer.id,
+      targetId: createdOffer.id,
       metadata: {
         exchange_category,
         source_startup: sourceStartup.name,
         available_amount: availNum,
-        sought_asset_type,
+        sought_asset_type: insertPayload.sought_asset_type,
       },
     });
-    saveLocalStore(store);
 
-    return res.status(201).json({ offer: newOffer });
+    return res.status(201).json({ offer: createdOffer });
   }
 
-  if (method === "PATCH" && subPath.startsWith("/offers/")) {
+  if (method === "PATCH" && subPath.match(/^\/offers\/[^/]+$/)) {
     const offerId = subPath.split("/")[2];
-    const offer = store.offers.find((o) => o.id === offerId);
-    if (!offer) return res.status(404).json({ error: "Offre introuvable." });
-    if (offer.creator_id !== currentUser.id && !isAdminUser(currentUser)) {
-      return res.status(403).json({ error: "Action non autorisée." });
+    if (!isValidUuid(offerId)) {
+      return res.status(400).json({ error: "Identifiant d'offre invalide." });
     }
     const { status } = req.body || {};
-    if (status && ["active", "paused", "closed"].includes(status)) {
-      offer.status = status;
-      offer.updated_at = new Date().toISOString();
-      saveLocalStore(store);
+    if (!status || !["active", "paused", "closed"].includes(status)) {
+      return res.status(400).json({ error: "Statut d'offre invalide." });
     }
-    return res.status(200).json({ offer });
+
+    // Contrôle atomique : le créateur ne peut modifier que ses offres non 'matched'/'flagged'/'closed'
+    const { data: updatedOffer, error } = await supabase
+      .from("coris_offers")
+      .update({ status, updated_at: new Date().toISOString() })
+      .eq("id", offerId)
+      .eq("creator_id", currentUser.id)
+      .in("status", ["active", "paused"])
+      .select(PUBLIC_OFFER_COLUMNS)
+      .maybeSingle();
+
+    if (error) return res.status(500).json({ error: error.message });
+    if (!updatedOffer) {
+      return res.status(404).json({
+        error: "Offre introuvable, verrouillée sur une transaction, ou accès refusé.",
+      });
+    }
+    return res.status(200).json({ offer: updatedOffer });
   }
 
   // -------------------------------------------------------------------------
-  // 6. TRANSACTIONS P2P : ACCEPTATION, ESPACE PRIVÉ, PREUVES, CONFIRMATION (Étapes 7, 8, 10)
+  // 5. TRANSACTIONS P2P : OPÉRATIONS ATOMIQUES & CONTRÔLES SERVEUR
   // -------------------------------------------------------------------------
   if (method === "GET" && subPath === "/transactions") {
-    const mine = store.transactions
-      .filter((t) => {
-        const intermediary = store.intermediaries.find(
-          (i) => i.id === t.intermediary_id
-        );
-        return (
-          t.seller_id === currentUser.id ||
-          t.buyer_id === currentUser.id ||
-          (intermediary && intermediary.user_id === currentUser.id) ||
-          isAdminUser(currentUser)
-        );
-      })
-      .sort((a, b) => new Date(b.updated_at) - new Date(a.updated_at))
-      .map((t) => redactTransactionForViewer(t, currentUser, store, store.startups));
+    let query = supabase
+      .from("coris_transactions")
+      .select("*")
+      .order("updated_at", { ascending: false });
 
-    return res.status(200).json({ transactions: mine });
+    if (!isAdminUser(currentUser)) {
+      const { data: myInter } = await supabase
+        .from("coris_intermediaries")
+        .select("id")
+        .eq("user_id", currentUser.id)
+        .maybeSingle();
+
+      if (myInter?.id) {
+        query = query.or(
+          `seller_id.eq.${currentUser.id},buyer_id.eq.${currentUser.id},intermediary_id.eq.${myInter.id}`
+        );
+      } else {
+        query = query.or(
+          `seller_id.eq.${currentUser.id},buyer_id.eq.${currentUser.id}`
+        );
+      }
+    }
+
+    const { data: txList, error } = await query;
+    if (error) return res.status(500).json({ error: error.message });
+
+    const profileIds = [
+      ...new Set((txList || []).flatMap((t) => [t.seller_id, t.buyer_id])),
+    ];
+    const [{ data: profs }, { data: startups }, { data: inters }] =
+      await Promise.all([
+        profileIds.length > 0
+          ? supabase
+              .from("coris_profiles")
+              .select(PUBLIC_PROFILE_COLUMNS)
+              .in("id", profileIds)
+          : Promise.resolve({ data: [] }),
+        supabase.from("coris_startups").select("id, name, slug"),
+        supabase.from("coris_intermediaries").select(PUBLIC_INTERMEDIARY_COLUMNS),
+      ]);
+
+    const profilesMap = new Map((profs || []).map((p) => [p.id, p]));
+    const startupsMap = new Map((startups || []).map((s) => [s.id, s]));
+    const intermediariesMap = new Map((inters || []).map((i) => [i.id, i]));
+
+    return res.status(200).json({
+      transactions: (txList || []).map((t) =>
+        redactTransactionForViewer(
+          t,
+          currentUser,
+          profilesMap,
+          startupsMap,
+          intermediariesMap
+        )
+      ),
+    });
   }
 
   if (method === "POST" && subPath === "/transactions") {
     const { offer_id, buyer_receiving_target, buyer_receiving_note } = req.body || {};
-    const offer = store.offers.find((o) => o.id === offer_id && o.status === "active");
-    if (!offer) {
-      return res
-        .status(404)
-        .json({ error: "Offre introuvable ou déjà en cours de traitement." });
-    }
-    if (offer.creator_id === currentUser.id) {
-      return res
-        .status(400)
-        .json({ error: "Vous ne pouvez pas accepter votre propre offre." });
+    if (!offer_id) {
+      return res.status(400).json({ error: "Identifiant d'offre requis." });
     }
     if (!buyer_receiving_target || !String(buyer_receiving_target).trim()) {
       return res.status(400).json({
         error:
-          "Renseignez votre identifiant de réception (ex: email de votre compte start-up) pour recevoir les crédits internes.",
+          "Renseignez votre identifiant de réception pour recevoir les crédits internes.",
       });
     }
     if (containsForbiddenSecretPromptOrValue(buyer_receiving_target)) {
@@ -1045,182 +992,326 @@ export default async function corisHandler(req, res) {
       });
     }
 
-    const seller = store.profiles.find((p) => p.id === offer.creator_id);
-    const sourceStartup = store.startups.find((s) => s.id === offer.source_startup_id);
-    const soughtStartup = offer.sought_startup_id
-      ? store.startups.find((s) => s.id === offer.sought_startup_id)
-      : null;
+    // Verrouillage atomique de l'offre : status 'active' -> 'matched' uniquement si créateur != acheteur
+    const now = new Date().toISOString();
+    const { data: claimedOffer, error: claimErr } = await supabase
+      .from("coris_offers")
+      .update({ status: "matched", updated_at: now })
+      .eq("id", String(offer_id))
+      .eq("status", "active")
+      .neq("creator_id", currentUser.id)
+      .select("*")
+      .maybeSingle();
 
-    // Évaluation automatique des seuils pour intermédiaire (Étape 8)
-    const amountThreshold = Number(
-      store.settings.intermediary_amount_threshold || 1000
-    );
-    const minTxThreshold = Number(
-      store.settings.intermediary_min_tx_threshold || 3
-    );
-    const triggers = [];
-    if (Number(offer.available_amount) >= amountThreshold) {
-      triggers.push(`Montant >= ${amountThreshold} $`);
-    }
-    if (
-      Number(seller?.verified_tx_count || 0) < minTxThreshold ||
-      Number(currentUser.verified_tx_count || 0) < minTxThreshold
-    ) {
-      triggers.push(`Historique inférieur à ${minTxThreshold} transactions vérifiées`);
-    }
-    if (
-      Number(seller?.suspicious_flags || 0) > 0 ||
-      Number(currentUser.suspicious_flags || 0) > 0 ||
-      Number(seller?.dispute_count || 0) > 0
-    ) {
-      triggers.push("Vigilance de risque détectée");
+    if (claimErr) return res.status(500).json({ error: claimErr.message });
+    if (!claimedOffer) {
+      return res.status(409).json({
+        error:
+          "Offre introuvable, déjà réservée par un autre membre, ou vous en êtes l'auteur.",
+      });
     }
 
-    const intermediaryRequired = triggers.length > 0;
-    const activeIntermediary = intermediaryRequired
-      ? store.intermediaries.find(
-          (i) => i.status === "active" && i.kyc_verified
-        ) || null
-      : null;
+    try {
+      const [
+        { data: seller },
+        { data: sourceStartup },
+        { data: soughtStartup },
+        { data: activeIntermediaries },
+        settings,
+      ] = await Promise.all([
+        supabase
+          .from("coris_profiles")
+          .select(PUBLIC_PROFILE_COLUMNS)
+          .eq("id", claimedOffer.creator_id)
+          .single(),
+        supabase
+          .from("coris_startups")
+          .select("id, name, recipient_identifier_label")
+          .eq("id", claimedOffer.source_startup_id)
+          .single(),
+        claimedOffer.sought_startup_id
+          ? supabase
+              .from("coris_startups")
+              .select("id, name")
+              .eq("id", claimedOffer.sought_startup_id)
+              .single()
+          : Promise.resolve({ data: null }),
+        supabase
+          .from("coris_intermediaries")
+          .select(PUBLIC_INTERMEDIARY_COLUMNS)
+          .eq("status", "active")
+          .eq("kyc_verified", true)
+          .limit(1),
+        getPlatformSettings(supabase),
+      ]);
 
-    const commissionRate = store.settings.commissions_enabled
-      ? Number(store.settings.commission_rate_percent || 0)
-      : 0;
-    const commissionAmount = Number(
-      ((Number(offer.available_amount) * commissionRate) / 100).toFixed(2)
-    );
+      const amountThreshold = Number(
+        settings.intermediary_amount_threshold || 1000
+      );
+      const minTxThreshold = Number(settings.intermediary_min_tx_threshold || 3);
+      const triggers = [];
+      if (Number(claimedOffer.available_amount) >= amountThreshold) {
+        triggers.push(`Montant >= ${amountThreshold} $`);
+      }
+      if (
+        Number(seller?.verified_tx_count || 0) < minTxThreshold ||
+        Number(currentUser.verified_tx_count || 0) < minTxThreshold
+      ) {
+        triggers.push(
+          `Historique inférieur à ${minTxThreshold} transactions vérifiées`
+        );
+      }
+      if (
+        Number(seller?.suspicious_flags || 0) > 0 ||
+        Number(currentUser.suspicious_flags || 0) > 0 ||
+        Number(seller?.dispute_count || 0) > 0
+      ) {
+        triggers.push("Vigilance de risque détectée");
+      }
 
-    const targetAssetLabel =
-      offer.exchange_category === "internal_to_internal"
-        ? soughtStartup?.name || "Start-up cible"
-        : offer.sought_asset_type === "FIAT"
-        ? `Fiat (${offer.sought_fiat_currency || "FCFA"})`
-        : offer.sought_asset_type;
+      const intermediaryRequired = triggers.length > 0;
+      const activeIntermediary =
+        intermediaryRequired && activeIntermediaries?.[0]
+          ? activeIntermediaries[0]
+          : null;
 
-    const newTx = {
-      id: `tx-${crypto.randomUUID()}`,
-      offer_id: offer.id,
-      seller_id: offer.creator_id,
-      buyer_id: currentUser.id,
-      intermediary_id: activeIntermediary?.id || null,
-      intermediary_required: intermediaryRequired,
-      intermediary_trigger_reason: triggers.join(" · "),
-      intermediary_acknowledged_side: null,
-      exchange_category: offer.exchange_category,
-      source_startup_id: offer.source_startup_id,
-      source_amount: Number(offer.available_amount),
-      target_asset: targetAssetLabel,
-      target_amount: Number(offer.desired_amount),
-      status: "En attente d'acceptation",
-      seller_confirmed_terms: false,
-      buyer_confirmed_terms: true,
-      seller_receiving_details: offer.private_receiving_details,
-      buyer_receiving_details: {
-        receiving_target: String(buyer_receiving_target).trim(),
-        startup_label: sourceStartup?.recipient_identifier_label || "Email start-up",
-        note: String(buyer_receiving_note || "").trim(),
-      },
-      seller_transfer_proof: null,
-      buyer_transfer_proof: null,
-      seller_received_confirmed: false,
-      buyer_received_confirmed: false,
-      commission_rate_applied: commissionRate,
-      commission_amount: commissionAmount,
-      created_at: new Date().toISOString(),
-      updated_at: new Date().toISOString(),
-    };
+      const commissionRate = settings.commissions_enabled
+        ? Number(settings.commission_rate_percent || 0)
+        : 0;
+      const commissionAmount = Number(
+        ((Number(claimedOffer.available_amount) * commissionRate) / 100).toFixed(2)
+      );
 
-    offer.status = "matched";
-    offer.updated_at = new Date().toISOString();
-    store.transactions.unshift(newTx);
+      const targetAssetLabel =
+        claimedOffer.exchange_category === "internal_to_internal"
+          ? soughtStartup?.name || "Start-up cible"
+          : claimedOffer.sought_asset_type === "FIAT"
+          ? `Fiat (${claimedOffer.sought_fiat_currency || "FCFA"})`
+          : claimedOffer.sought_asset_type;
 
-    // Message système d'ouverture
-    store.messages.push({
-      id: `msg-${crypto.randomUUID()}`,
-      transaction_id: newTx.id,
-      offer_id: offer.id,
-      sender_id: currentUser.id,
-      recipient_id: offer.creator_id,
-      body: `Proposition d'échange ouverte pour ${offer.available_amount} $ ${sourceStartup?.name || ""} contre ${offer.desired_amount} ${targetAssetLabel}. En attente de confirmation mutuelle des conditions.`,
-      message_type: "system",
-      created_at: new Date().toISOString(),
-    });
+      const { data: createdTx, error: txErr } = await supabase
+        .from("coris_transactions")
+        .insert([
+          {
+            offer_id: claimedOffer.id,
+            seller_id: claimedOffer.creator_id,
+            buyer_id: currentUser.id,
+            intermediary_id: activeIntermediary?.id || null,
+            intermediary_required: intermediaryRequired,
+            intermediary_trigger_reason: triggers.join(" · "),
+            intermediary_acknowledged_side: null,
+            exchange_category: claimedOffer.exchange_category,
+            source_startup_id: claimedOffer.source_startup_id,
+            source_amount: Number(claimedOffer.available_amount),
+            target_asset: targetAssetLabel,
+            target_amount: Number(claimedOffer.desired_amount),
+            status: "En attente d'acceptation",
+            seller_confirmed_terms: false,
+            buyer_confirmed_terms: true,
+            seller_receiving_details: claimedOffer.private_receiving_details || {},
+            buyer_receiving_details: {
+              receiving_target: String(buyer_receiving_target).trim(),
+              startup_label:
+                sourceStartup?.recipient_identifier_label || "Email start-up",
+              note: String(buyer_receiving_note || "").trim(),
+            },
+            seller_transfer_proof: null,
+            buyer_transfer_proof: null,
+            seller_received_confirmed: false,
+            buyer_received_confirmed: false,
+            commission_rate_applied: commissionRate,
+            commission_amount: commissionAmount,
+          },
+        ])
+        .select("*")
+        .single();
 
-    saveLocalStore(store);
+      if (txErr) {
+        // Compensation atomique en cas d'échec
+        await supabase
+          .from("coris_offers")
+          .update({ status: "active", updated_at: new Date().toISOString() })
+          .eq("id", claimedOffer.id)
+          .eq("status", "matched");
+        return res.status(500).json({ error: txErr.message });
+      }
 
-    return res.status(201).json({
-      transaction: redactTransactionForViewer(newTx, currentUser, store, store.startups),
-    });
+      await supabase.from("coris_messages").insert([
+        {
+          transaction_id: createdTx.id,
+          offer_id: claimedOffer.id,
+          sender_id: currentUser.id,
+          recipient_id: claimedOffer.creator_id,
+          body: `Proposition d'échange ouverte pour ${claimedOffer.available_amount} $ ${sourceStartup?.name || ""} contre ${claimedOffer.desired_amount} ${targetAssetLabel}. En attente de confirmation mutuelle des conditions.`,
+          message_type: "system",
+        },
+      ]);
+
+      await appendAuditLog(supabase, {
+        actorId: currentUser.id,
+        actorEmail: currentUser.email,
+        action: "CREATE_TRANSACTION",
+        targetTable: "coris_transactions",
+        targetId: createdTx.id,
+        metadata: {
+          offer_id: claimedOffer.id,
+          intermediary_required: intermediaryRequired,
+        },
+      });
+
+      const hydrated = await hydrateTransaction(supabase, createdTx, currentUser);
+      return res.status(201).json({ transaction: hydrated });
+    } catch (err) {
+      await supabase
+        .from("coris_offers")
+        .update({ status: "active", updated_at: new Date().toISOString() })
+        .eq("id", claimedOffer.id)
+        .eq("status", "matched");
+      return res.status(500).json({ error: err?.message || "Erreur serveur." });
+    }
   }
 
   if (method === "POST" && subPath.match(/^\/transactions\/[^/]+\/confirm-terms$/)) {
     const txId = subPath.split("/")[2];
-    const tx = store.transactions.find((t) => t.id === txId);
-    if (!tx) return res.status(404).json({ error: "Transaction introuvable." });
-    if (tx.seller_id !== currentUser.id && tx.buyer_id !== currentUser.id) {
-      return res.status(403).json({ error: "Accès refusé." });
+    if (!isValidUuid(txId)) {
+      return res.status(400).json({ error: "Identifiant de transaction invalide." });
     }
-    if (tx.status === "Annulée" || tx.status === "Terminée") {
-      return res.status(400).json({ error: "Transaction déjà clôturée." });
-    }
+    const { data: tx } = await supabase
+      .from("coris_transactions")
+      .select("*")
+      .eq("id", txId)
+      .maybeSingle();
 
-    if (tx.seller_id === currentUser.id) tx.seller_confirmed_terms = true;
-    if (tx.buyer_id === currentUser.id) tx.buyer_confirmed_terms = true;
-
-    if (tx.seller_confirmed_terms && tx.buyer_confirmed_terms) {
-      tx.status = "Accord confirmé";
-      store.messages.push({
-        id: `msg-${crypto.randomUUID()}`,
-        transaction_id: tx.id,
-        offer_id: tx.offer_id,
-        sender_id: currentUser.id,
-        recipient_id:
-          currentUser.id === tx.seller_id ? tx.buyer_id : tx.seller_id,
-        body: "Accord confirmé par les deux membres. L'espace privé de transaction et les coordonnées de réception sont maintenant déverrouillés. CORIS REACTOR ne détient aucun fonds.",
-        message_type: "system",
-        created_at: new Date().toISOString(),
-      });
-    }
-    tx.updated_at = new Date().toISOString();
-    saveLocalStore(store);
-    return res.status(200).json({
-      transaction: redactTransactionForViewer(tx, currentUser, store, store.startups),
-    });
-  }
-
-  if (method === "POST" && subPath.match(/^\/transactions\/[^/]+\/start-transfer$/)) {
-    const txId = subPath.split("/")[2];
-    const tx = store.transactions.find((t) => t.id === txId);
-    if (!tx) return res.status(404).json({ error: "Transaction introuvable." });
-    if (tx.seller_id !== currentUser.id && tx.buyer_id !== currentUser.id) {
-      return res.status(403).json({ error: "Accès refusé." });
-    }
-    if (!tx.seller_confirmed_terms || !tx.buyer_confirmed_terms) {
-      return res
-        .status(400)
-        .json({ error: "La confirmation mutuelle est requise avant tout transfert." });
-    }
-    tx.status = "Transfert en cours";
-    tx.updated_at = new Date().toISOString();
-    saveLocalStore(store);
-    return res.status(200).json({
-      transaction: redactTransactionForViewer(tx, currentUser, store, store.startups),
-    });
-  }
-
-  if (method === "POST" && subPath.match(/^\/transactions\/[^/]+\/submit-proof$/)) {
-    const txId = subPath.split("/")[2];
-    const tx = store.transactions.find((t) => t.id === txId);
     if (!tx) return res.status(404).json({ error: "Transaction introuvable." });
     const isSeller = tx.seller_id === currentUser.id;
     const isBuyer = tx.buyer_id === currentUser.id;
     if (!isSeller && !isBuyer) {
       return res.status(403).json({ error: "Accès refusé." });
     }
-    if (!tx.seller_confirmed_terms || !tx.buyer_confirmed_terms) {
-      return res
-        .status(400)
-        .json({ error: "L'accord doit être confirmé avant de déposer une preuve." });
+    if (tx.status !== "En attente d'acceptation") {
+      return res.status(409).json({
+        error: "Les conditions ne peuvent être confirmées qu'au statut En attente d'acceptation.",
+      });
+    }
+
+    const sideField = isSeller ? "seller_confirmed_terms" : "buyer_confirmed_terms";
+    if (tx[sideField]) {
+      return res.status(409).json({ error: "Vous avez déjà confirmé l'accord." });
+    }
+
+    const otherConfirmed = isSeller
+      ? Boolean(tx.buyer_confirmed_terms)
+      : Boolean(tx.seller_confirmed_terms);
+
+    const updateFields = {
+      [sideField]: true,
+      updated_at: new Date().toISOString(),
+    };
+    if (otherConfirmed) {
+      updateFields.status = "Accord confirmé";
+    }
+
+    const { data: updatedTx, error } = await supabase
+      .from("coris_transactions")
+      .update(updateFields)
+      .eq("id", txId)
+      .eq("status", "En attente d'acceptation")
+      .eq(sideField, false)
+      .select("*")
+      .maybeSingle();
+
+    if (error) return res.status(500).json({ error: error.message });
+    if (!updatedTx) {
+      return res.status(409).json({
+        error: "Conflit d'état détecté. Rechargez la transaction.",
+      });
+    }
+
+    if (updatedTx.status === "Accord confirmé") {
+      await supabase.from("coris_messages").insert([
+        {
+          transaction_id: updatedTx.id,
+          offer_id: updatedTx.offer_id,
+          sender_id: currentUser.id,
+          recipient_id: isSeller ? updatedTx.buyer_id : updatedTx.seller_id,
+          body: "Accord confirmé par les deux membres. L'espace privé de transaction et les coordonnées de réception sont maintenant déverrouillés. CORIS REACTOR ne détient aucun fonds.",
+          message_type: "system",
+        },
+      ]);
+    }
+
+    return res.status(200).json({
+      transaction: await hydrateTransaction(supabase, updatedTx, currentUser),
+    });
+  }
+
+  if (method === "POST" && subPath.match(/^\/transactions\/[^/]+\/start-transfer$/)) {
+    const txId = subPath.split("/")[2];
+    if (!isValidUuid(txId)) {
+      return res.status(400).json({ error: "Identifiant de transaction invalide." });
+    }
+    const { data: updatedTx, error } = await supabase
+      .from("coris_transactions")
+      .update({
+        status: "Transfert en cours",
+        updated_at: new Date().toISOString(),
+      })
+      .eq("id", txId)
+      .eq("status", "Accord confirmé")
+      .eq("seller_confirmed_terms", true)
+      .eq("buyer_confirmed_terms", true)
+      .or(`seller_id.eq.${currentUser.id},buyer_id.eq.${currentUser.id}`)
+      .select("*")
+      .maybeSingle();
+
+    if (error) return res.status(500).json({ error: error.message });
+    if (!updatedTx) {
+      return res.status(409).json({
+        error:
+          "Transition impossible : accord mutuel requis ou accès refusé.",
+      });
+    }
+    return res.status(200).json({
+      transaction: await hydrateTransaction(supabase, updatedTx, currentUser),
+    });
+  }
+
+  if (method === "POST" && subPath.match(/^\/transactions\/[^/]+\/submit-proof$/)) {
+    const txId = subPath.split("/")[2];
+    if (!isValidUuid(txId)) {
+      return res.status(400).json({ error: "Identifiant de transaction invalide." });
+    }
+    const { data: tx } = await supabase
+      .from("coris_transactions")
+      .select("*")
+      .eq("id", txId)
+      .maybeSingle();
+
+    if (!tx) return res.status(404).json({ error: "Transaction introuvable." });
+    const isSeller = tx.seller_id === currentUser.id;
+    const isBuyer = tx.buyer_id === currentUser.id;
+    if (!isSeller && !isBuyer) {
+      return res.status(403).json({ error: "Accès refusé." });
+    }
+    if (
+      !tx.seller_confirmed_terms ||
+      !tx.buyer_confirmed_terms ||
+      !["Accord confirmé", "Transfert en cours", "Preuve déposée"].includes(
+        tx.status
+      )
+    ) {
+      return res.status(409).json({
+        error:
+          "Le dépôt de preuve n'est autorisé qu'après confirmation mutuelle et avant clôture/litige.",
+      });
+    }
+
+    const proofColumn = isSeller ? "seller_transfer_proof" : "buyer_transfer_proof";
+    if (tx[proofColumn]) {
+      return res.status(409).json({
+        error:
+          "Une preuve a déjà été enregistrée pour votre côté et ne peut être modifiée.",
+      });
     }
 
     const body = req.body || {};
@@ -1231,7 +1322,6 @@ export default async function corisHandler(req, res) {
       });
     }
 
-    // Déterminer si la jambe envoyée par ce membre est crypto externe
     const isCryptoLeg =
       isBuyer &&
       tx.exchange_category === "internal_to_external" &&
@@ -1272,14 +1362,18 @@ export default async function corisHandler(req, res) {
       const { reference, channel, amountSent, note } = body;
       if (!reference || !amountSent) {
         return res.status(400).json({
-          error:
-            "Renseignez la référence de transfert et le montant envoyé.",
+          error: "Renseignez la référence de transfert et le montant envoyé.",
         });
       }
       proofRecord = {
-        kind: isSeller || tx.exchange_category === "internal_to_internal" ? "startup_internal" : "fiat",
+        kind:
+          isSeller || tx.exchange_category === "internal_to_internal"
+            ? "startup_internal"
+            : "fiat",
         reference: String(reference).trim(),
-        channel: String(channel || "Application officielle / Compte bénéficiaire").trim(),
+        channel: String(
+          channel || "Application officielle / Compte bénéficiaire"
+        ).trim(),
         amountSent: Number(amountSent),
         note: String(note || "").trim(),
         verificationNotice:
@@ -1289,25 +1383,44 @@ export default async function corisHandler(req, res) {
       };
     }
 
-    if (isSeller) tx.seller_transfer_proof = proofRecord;
-    if (isBuyer) tx.buyer_transfer_proof = proofRecord;
+    const { data: updatedTx, error } = await supabase
+      .from("coris_transactions")
+      .update({
+        [proofColumn]: proofRecord,
+        status: "Preuve déposée",
+        updated_at: new Date().toISOString(),
+      })
+      .eq("id", txId)
+      .in("status", ["Accord confirmé", "Transfert en cours", "Preuve déposée"])
+      .is(proofColumn, null)
+      .select("*")
+      .maybeSingle();
 
-    tx.status = "Preuve déposée";
-    tx.updated_at = new Date().toISOString();
-    saveLocalStore(store);
+    if (error) return res.status(500).json({ error: error.message });
+    if (!updatedTx) {
+      return res.status(409).json({
+        error: "Impossible d'enregistrer la preuve (déjà soumise ou statut modifié).",
+      });
+    }
+
+    await appendAuditLog(supabase, {
+      actorId: currentUser.id,
+      actorEmail: currentUser.email,
+      action: "SUBMIT_TRANSFER_PROOF",
+      targetTable: "coris_transactions",
+      targetId: txId,
+      metadata: { side: isSeller ? "seller" : "buyer", kind: proofRecord.kind },
+    });
+
     return res.status(200).json({
-      transaction: redactTransactionForViewer(tx, currentUser, store, store.startups),
+      transaction: await hydrateTransaction(supabase, updatedTx, currentUser),
     });
   }
 
   if (method === "POST" && subPath.match(/^\/transactions\/[^/]+\/confirm-receipt$/)) {
     const txId = subPath.split("/")[2];
-    const tx = store.transactions.find((t) => t.id === txId);
-    if (!tx) return res.status(404).json({ error: "Transaction introuvable." });
-    const isSeller = tx.seller_id === currentUser.id;
-    const isBuyer = tx.buyer_id === currentUser.id;
-    if (!isSeller && !isBuyer) {
-      return res.status(403).json({ error: "Accès refusé." });
+    if (!isValidUuid(txId)) {
+      return res.status(400).json({ error: "Identifiant de transaction invalide." });
     }
     const { verifiedDirectly } = req.body || {};
     if (verifiedDirectly !== true) {
@@ -1317,93 +1430,158 @@ export default async function corisHandler(req, res) {
       });
     }
 
-    // Le vendeur reçoit le paiement de l'acheteur ; l'acheteur reçoit les crédits internes du vendeur
-    if (isSeller) tx.seller_received_confirmed = true;
-    if (isBuyer) tx.buyer_received_confirmed = true;
+    const [{ data: tx }, settings] = await Promise.all([
+      supabase.from("coris_transactions").select("*").eq("id", txId).maybeSingle(),
+      getPlatformSettings(supabase),
+    ]);
 
-    if (tx.seller_received_confirmed && tx.buyer_received_confirmed) {
-      const requiresIndependent =
-        Boolean(store.settings.require_independent_verification_crypto) &&
-        tx.exchange_category === "internal_to_external" &&
-        (tx.target_asset === "USDT" || tx.target_asset === "USDC") &&
-        tx.intermediary_required;
-
-      if (requiresIndependent) {
-        tx.status = "Vérification indépendante";
-      } else {
-        tx.status = "Terminée";
-        // Clôturer l'offre & incrémenter les compteurs vérifiés
-        const offer = store.offers.find((o) => o.id === tx.offer_id);
-        if (offer) offer.status = "closed";
-        const seller = store.profiles.find((p) => p.id === tx.seller_id);
-        const buyer = store.profiles.find((p) => p.id === tx.buyer_id);
-        if (seller) seller.verified_tx_count = Number(seller.verified_tx_count || 0) + 1;
-        if (buyer) buyer.verified_tx_count = Number(buyer.verified_tx_count || 0) + 1;
-        if (tx.intermediary_id) {
-          const inter = store.intermediaries.find((i) => i.id === tx.intermediary_id);
-          if (inter) {
-            inter.completed_interventions = Number(inter.completed_interventions || 0) + 1;
-          }
-        }
-      }
-    } else {
-      tx.status = "Réception confirmée";
+    if (!tx) return res.status(404).json({ error: "Transaction introuvable." });
+    const isSeller = tx.seller_id === currentUser.id;
+    const isBuyer = tx.buyer_id === currentUser.id;
+    if (!isSeller && !isBuyer) {
+      return res.status(403).json({ error: "Accès refusé." });
+    }
+    if (!["Preuve déposée", "Réception confirmée"].includes(tx.status)) {
+      return res.status(409).json({
+        error:
+          "La réception ne peut être confirmée qu'après le dépôt d'une preuve de transfert.",
+      });
     }
 
-    tx.updated_at = new Date().toISOString();
-    saveLocalStore(store);
+    const confirmCol = isSeller
+      ? "seller_received_confirmed"
+      : "buyer_received_confirmed";
+    if (tx[confirmCol]) {
+      return res.status(409).json({
+        error: "Vous avez déjà confirmé la réception pour cette transaction.",
+      });
+    }
+
+    const otherReceived = isSeller
+      ? Boolean(tx.buyer_received_confirmed)
+      : Boolean(tx.seller_received_confirmed);
+
+    let nextStatus = "Réception confirmée";
+    if (otherReceived) {
+      const requiresIndependent =
+        Boolean(settings.require_independent_verification_crypto) &&
+        tx.exchange_category === "internal_to_external" &&
+        (tx.target_asset === "USDT" || tx.target_asset === "USDC") &&
+        Boolean(tx.intermediary_required);
+      nextStatus = requiresIndependent ? "Vérification indépendante" : "Terminée";
+    }
+
+    const { data: updatedTx, error } = await supabase
+      .from("coris_transactions")
+      .update({
+        [confirmCol]: true,
+        status: nextStatus,
+        updated_at: new Date().toISOString(),
+      })
+      .eq("id", txId)
+      .eq(confirmCol, false)
+      .in("status", ["Preuve déposée", "Réception confirmée"])
+      .select("*")
+      .maybeSingle();
+
+    if (error) return res.status(500).json({ error: error.message });
+    if (!updatedTx) {
+      return res.status(409).json({
+        error: "Conflit d'état lors de la confirmation. Rechargez la transaction.",
+      });
+    }
+
+    if (updatedTx.status === "Terminée") {
+      await finalizeCompletedTransaction(supabase, updatedTx);
+    }
+
+    await appendAuditLog(supabase, {
+      actorId: currentUser.id,
+      actorEmail: currentUser.email,
+      action: "CONFIRM_RECEIPT",
+      targetTable: "coris_transactions",
+      targetId: txId,
+      metadata: {
+        side: isSeller ? "seller" : "buyer",
+        resulting_status: updatedTx.status,
+      },
+    });
+
     return res.status(200).json({
-      transaction: redactTransactionForViewer(tx, currentUser, store, store.startups),
+      transaction: await hydrateTransaction(supabase, updatedTx, currentUser),
     });
   }
 
-  // Garde-fou Étape 8 : un intermédiaire ne peut JAMAIS valider unilatéralement les 2 côtés
+  // Garde-fou : un intermédiaire ne peut jamais valider unilatéralement les deux côtés
   if (
     method === "POST" &&
     subPath.match(/^\/transactions\/[^/]+\/intermediary-acknowledge$/)
   ) {
     const txId = subPath.split("/")[2];
-    const tx = store.transactions.find((t) => t.id === txId);
+    const { data: tx } = await supabase
+      .from("coris_transactions")
+      .select("*")
+      .eq("id", txId)
+      .maybeSingle();
     if (!tx) return res.status(404).json({ error: "Transaction introuvable." });
 
-    const intermediary = store.intermediaries.find(
-      (i) => i.id === tx.intermediary_id && i.user_id === currentUser.id
-    );
-    if (!intermediary && !isAdminUser(currentUser)) {
+    const { data: assignedInter } = tx.intermediary_id
+      ? await supabase
+          .from("coris_intermediaries")
+          .select("id, user_id")
+          .eq("id", tx.intermediary_id)
+          .maybeSingle()
+      : { data: null };
+
+    const isAssigned =
+      assignedInter && assignedInter.user_id === currentUser.id;
+    if (!isAssigned && !isAdminUser(currentUser)) {
       return res.status(403).json({
-        error: "Seul l'intermédiaire reconnu assigné peut intervenir ici.",
+        error: "Seul l'intermédiaire reconnu assigné ou un administrateur peut intervenir.",
       });
     }
+
     const { side, note } = req.body || {};
     if (side !== "seller" && side !== "buyer") {
-      return res.status(400).json({ error: "Précisez le côté vérifié ('seller' ou 'buyer')." });
+      return res
+        .status(400)
+        .json({ error: "Précisez le côté vérifié ('seller' ou 'buyer')." });
     }
-    if (
-      tx.intermediary_acknowledged_side &&
-      tx.intermediary_acknowledged_side !== side
-    ) {
+
+    // Opération atomique : uniquement si intermediary_acknowledged_side est NULL (ou identique)
+    const { data: updatedTx, error } = await supabase
+      .from("coris_transactions")
+      .update({
+        intermediary_acknowledged_side: side,
+        updated_at: new Date().toISOString(),
+      })
+      .eq("id", txId)
+      .is("intermediary_acknowledged_side", null)
+      .select("*")
+      .maybeSingle();
+
+    if (error) return res.status(500).json({ error: error.message });
+    if (!updatedTx) {
       return res.status(403).json({
         error:
           "Règle de sécurité CORIS REACTOR : un intermédiaire ne peut jamais valider unilatéralement les deux côtés d'une transaction.",
       });
     }
-    tx.intermediary_acknowledged_side = side;
-    tx.updated_at = new Date().toISOString();
 
     if (note) {
-      store.messages.push({
-        id: `msg-${crypto.randomUUID()}`,
-        transaction_id: tx.id,
-        offer_id: tx.offer_id,
-        sender_id: currentUser.id,
-        recipient_id: tx.seller_id,
-        body: `[Médiation Intermédiaire — Côté ${side === "seller" ? "Vendeur" : "Acheteur"}] ${String(note).trim()}`,
-        message_type: "mediation",
-        created_at: new Date().toISOString(),
-      });
+      await supabase.from("coris_messages").insert([
+        {
+          transaction_id: tx.id,
+          offer_id: tx.offer_id,
+          sender_id: currentUser.id,
+          recipient_id: tx.seller_id,
+          body: `[Médiation Intermédiaire — Côté ${side === "seller" ? "Cédant" : "Contrepartie"}] ${String(note).trim()}`,
+          message_type: "mediation",
+        },
+      ]);
     }
 
-    appendLocalAuditLog(store, {
+    await appendAuditLog(supabase, {
       actorId: currentUser.id,
       actorEmail: currentUser.email,
       action: "INTERMEDIARY_SIDE_ACK",
@@ -1411,16 +1589,20 @@ export default async function corisHandler(req, res) {
       targetId: tx.id,
       metadata: { side },
     });
-    saveLocalStore(store);
 
     return res.status(200).json({
-      transaction: redactTransactionForViewer(tx, currentUser, store, store.startups),
+      transaction: await hydrateTransaction(supabase, updatedTx, currentUser),
     });
   }
 
   if (method === "POST" && subPath.match(/^\/transactions\/[^/]+\/cancel$/)) {
     const txId = subPath.split("/")[2];
-    const tx = store.transactions.find((t) => t.id === txId);
+    const { data: tx } = await supabase
+      .from("coris_transactions")
+      .select("*")
+      .eq("id", txId)
+      .maybeSingle();
+
     if (!tx) return res.status(404).json({ error: "Transaction introuvable." });
     if (
       tx.seller_id !== currentUser.id &&
@@ -1429,49 +1611,86 @@ export default async function corisHandler(req, res) {
     ) {
       return res.status(403).json({ error: "Accès refusé." });
     }
-    if (tx.status === "Terminée") {
-      return res
-        .status(400)
-        .json({ error: "Impossible d'annuler une transaction terminée." });
+
+    const { data: updatedTx, error } = await supabase
+      .from("coris_transactions")
+      .update({
+        status: "Annulée",
+        updated_at: new Date().toISOString(),
+      })
+      .eq("id", txId)
+      .not("status", "in", '("Terminée","Annulée")')
+      .select("*")
+      .maybeSingle();
+
+    if (error) return res.status(500).json({ error: error.message });
+    if (!updatedTx) {
+      return res.status(409).json({
+        error: "Impossible d'annuler une transaction déjà terminée ou annulée.",
+      });
     }
-    tx.status = "Annulée";
-    tx.updated_at = new Date().toISOString();
-    const offer = store.offers.find((o) => o.id === tx.offer_id);
-    if (offer && offer.status === "matched") {
-      offer.status = "active";
-    }
-    saveLocalStore(store);
+
+    await supabase
+      .from("coris_offers")
+      .update({ status: "active", updated_at: new Date().toISOString() })
+      .eq("id", updatedTx.offer_id)
+      .eq("status", "matched");
+
+    await appendAuditLog(supabase, {
+      actorId: currentUser.id,
+      actorEmail: currentUser.email,
+      action: "CANCEL_TRANSACTION",
+      targetTable: "coris_transactions",
+      targetId: txId,
+      metadata: {},
+    });
+
     return res.status(200).json({
-      transaction: redactTransactionForViewer(tx, currentUser, store, store.startups),
+      transaction: await hydrateTransaction(supabase, updatedTx, currentUser),
     });
   }
 
   // -------------------------------------------------------------------------
-  // 7. MESSAGERIE ENTRE MEMBRES (Module 6)
+  // 6. MESSAGERIE ENTRE MEMBRES (Supabase coris_messages)
   // -------------------------------------------------------------------------
   if (method === "GET" && subPath === "/messages") {
     const { transactionId } = req.query || {};
-    let msgs = store.messages.filter(
-      (m) =>
-        m.sender_id === currentUser.id ||
-        m.recipient_id === currentUser.id ||
-        isAdminUser(currentUser)
-    );
-    if (transactionId) {
-      msgs = msgs.filter((m) => m.transaction_id === transactionId);
+    let query = supabase
+      .from("coris_messages")
+      .select("*")
+      .order("created_at", { ascending: true });
+
+    if (!isAdminUser(currentUser)) {
+      query = query.or(
+        `sender_id.eq.${currentUser.id},recipient_id.eq.${currentUser.id}`
+      );
     }
-    const enriched = msgs
-      .sort((a, b) => new Date(a.created_at) - new Date(b.created_at))
-      .map((m) => {
-        const sender = store.profiles.find((p) => p.id === m.sender_id);
-        const recipient = store.profiles.find((p) => p.id === m.recipient_id);
-        return {
-          ...m,
-          sender_name: sender?.full_name || "Membre",
-          recipient_name: recipient?.full_name || "Membre",
-        };
-      });
-    return res.status(200).json({ messages: enriched });
+    if (transactionId) {
+      query = query.eq("transaction_id", String(transactionId));
+    }
+
+    const { data: msgs, error } = await query;
+    if (error) return res.status(500).json({ error: error.message });
+
+    const userIds = [
+      ...new Set((msgs || []).flatMap((m) => [m.sender_id, m.recipient_id])),
+    ];
+    const { data: profs } =
+      userIds.length > 0
+        ? await supabase
+            .from("coris_profiles")
+            .select("id, full_name")
+            .in("id", userIds)
+        : { data: [] };
+    const namesMap = new Map((profs || []).map((p) => [p.id, p.full_name]));
+
+    return res.status(200).json({
+      messages: (msgs || []).map((m) => ({
+        ...m,
+        sender_name: namesMap.get(m.sender_id) || "Membre",
+        recipient_name: namesMap.get(m.recipient_id) || "Membre",
+      })),
+    });
   }
 
   if (method === "POST" && subPath === "/messages") {
@@ -1482,37 +1701,88 @@ export default async function corisHandler(req, res) {
     if (containsForbiddenSecretPromptOrValue(body)) {
       return res.status(400).json({
         error:
-          "Sécurité : ne partagez jamais de mot de passe bancaire, clé privée ou seed phrase dans la messagerie.",
+          "Sécurité : ne partagez jamais de mot de passe bancaire, clé privée ou seed phrase.",
       });
     }
-    const newMsg = {
-      id: `msg-${crypto.randomUUID()}`,
-      transaction_id: transaction_id || null,
-      offer_id: offer_id || null,
-      sender_id: currentUser.id,
-      recipient_id,
-      body: String(body).trim(),
-      message_type: "member",
-      created_at: new Date().toISOString(),
-    };
-    store.messages.push(newMsg);
-    saveLocalStore(store);
+
+    // Vérifier que l'expéditeur et le destinataire appartiennent bien à la transaction liée
+    if (transaction_id) {
+      const { data: tx } = await supabase
+        .from("coris_transactions")
+        .select("id, seller_id, buyer_id")
+        .eq("id", String(transaction_id))
+        .maybeSingle();
+      if (!tx) {
+        return res.status(404).json({ error: "Transaction liée introuvable." });
+      }
+      const isParticipant =
+        tx.seller_id === currentUser.id ||
+        tx.buyer_id === currentUser.id ||
+        isAdminUser(currentUser);
+      const validRecipient =
+        recipient_id === tx.seller_id || recipient_id === tx.buyer_id;
+      if (!isParticipant || !validRecipient) {
+        return res.status(403).json({
+          error: "Vous ne pouvez écrire qu'à votre contrepartie dans cette transaction.",
+        });
+      }
+    }
+
+    const { data: newMsg, error } = await supabase
+      .from("coris_messages")
+      .insert([
+        {
+          transaction_id: transaction_id || null,
+          offer_id: offer_id || null,
+          sender_id: currentUser.id,
+          recipient_id: String(recipient_id),
+          body: String(body).trim(),
+          message_type: "member",
+        },
+      ])
+      .select("*")
+      .single();
+
+    if (error) return res.status(500).json({ error: error.message });
     return res.status(201).json({ message: newMsg });
   }
 
   // -------------------------------------------------------------------------
-  // 8. ASSISTANCE, LITIGES & SIGNALEMENTS (Module 9)
+  // 7. ASSISTANCE, LITIGES & SIGNALEMENTS (Supabase coris_disputes)
   // -------------------------------------------------------------------------
   if (method === "GET" && subPath === "/disputes") {
-    const visible = store.disputes
-      .filter(
-        (d) =>
-          d.reporter_id === currentUser.id ||
-          d.target_user_id === currentUser.id ||
-          isAdminUser(currentUser)
-      )
-      .sort((a, b) => new Date(b.created_at) - new Date(a.created_at));
-    return res.status(200).json({ disputes: visible });
+    let query = supabase
+      .from("coris_disputes")
+      .select("*")
+      .order("created_at", { ascending: false });
+
+    if (!isAdminUser(currentUser)) {
+      query = query.or(
+        `reporter_id.eq.${currentUser.id},target_user_id.eq.${currentUser.id}`
+      );
+    }
+
+    const { data: dispList, error } = await query;
+    if (error) return res.status(500).json({ error: error.message });
+
+    const reporterIds = [
+      ...new Set((dispList || []).map((d) => d.reporter_id).filter(Boolean)),
+    ];
+    const { data: profs } =
+      reporterIds.length > 0
+        ? await supabase
+            .from("coris_profiles")
+            .select("id, full_name")
+            .in("id", reporterIds)
+        : { data: [] };
+    const namesMap = new Map((profs || []).map((p) => [p.id, p.full_name]));
+
+    return res.status(200).json({
+      disputes: (dispList || []).map((d) => ({
+        ...d,
+        reporter_name: namesMap.get(d.reporter_id) || "Membre",
+      })),
+    });
   }
 
   if (method === "POST" && subPath === "/disputes") {
@@ -1523,60 +1793,93 @@ export default async function corisHandler(req, res) {
         .json({ error: "Le motif et la description détaillée sont requis." });
     }
     const normalizedKind = kind === "report" ? "report" : "dispute";
-    const newDispute = {
-      id: `disp-${crypto.randomUUID()}`,
-      transaction_id: transaction_id || null,
-      reporter_id: currentUser.id,
-      reporter_name: currentUser.full_name,
-      target_user_id: target_user_id || null,
-      kind: normalizedKind,
-      reason: String(reason).trim(),
-      details: String(details).trim(),
-      status: "open",
-      admin_resolution: "",
-      resolved_by: null,
-      created_at: new Date().toISOString(),
-      updated_at: new Date().toISOString(),
-    };
 
-    if (transaction_id && normalizedKind === "dispute") {
-      const tx = store.transactions.find((t) => t.id === transaction_id);
-      if (
-        tx &&
-        (tx.seller_id === currentUser.id || tx.buyer_id === currentUser.id) &&
-        tx.status !== "Terminée"
-      ) {
-        tx.status = "Litige ouvert";
-        tx.updated_at = new Date().toISOString();
+    let resolvedTargetId = target_user_id || null;
+    if (transaction_id) {
+      const { data: tx } = await supabase
+        .from("coris_transactions")
+        .select("id, seller_id, buyer_id, status")
+        .eq("id", String(transaction_id))
+        .maybeSingle();
+
+      if (!tx) {
+        return res.status(404).json({ error: "Transaction introuvable." });
+      }
+      if (tx.seller_id !== currentUser.id && tx.buyer_id !== currentUser.id) {
+        return res.status(403).json({
+          error: "Vous ne pouvez ouvrir un litige que sur vos propres transactions.",
+        });
+      }
+      if (!resolvedTargetId) {
+        resolvedTargetId =
+          tx.seller_id === currentUser.id ? tx.buyer_id : tx.seller_id;
+      }
+      if (normalizedKind === "dispute") {
+        await supabase
+          .from("coris_transactions")
+          .update({
+            status: "Litige ouvert",
+            updated_at: new Date().toISOString(),
+          })
+          .eq("id", tx.id)
+          .not("status", "in", '("Terminée","Annulée","Litige ouvert")');
       }
     }
 
-    if (target_user_id) {
-      const targetUser = store.profiles.find((p) => p.id === target_user_id);
+    const { data: newDispute, error } = await supabase
+      .from("coris_disputes")
+      .insert([
+        {
+          transaction_id: transaction_id || null,
+          reporter_id: currentUser.id,
+          target_user_id: resolvedTargetId,
+          kind: normalizedKind,
+          reason: String(reason).trim(),
+          details: String(details).trim(),
+          status: "open",
+          admin_resolution: "",
+        },
+      ])
+      .select("*")
+      .single();
+
+    if (error) return res.status(500).json({ error: error.message });
+
+    if (resolvedTargetId) {
+      const { data: targetUser } = await supabase
+        .from("coris_profiles")
+        .select("id, reports_count, dispute_count")
+        .eq("id", resolvedTargetId)
+        .maybeSingle();
       if (targetUser) {
-        if (normalizedKind === "report") {
-          targetUser.reports_count = Number(targetUser.reports_count || 0) + 1;
-        } else {
-          targetUser.dispute_count = Number(targetUser.dispute_count || 0) + 1;
-        }
+        const counterField =
+          normalizedKind === "report" ? "reports_count" : "dispute_count";
+        await supabase
+          .from("coris_profiles")
+          .update({
+            [counterField]: Number(targetUser[counterField] || 0) + 1,
+            updated_at: new Date().toISOString(),
+          })
+          .eq("id", targetUser.id);
       }
     }
 
-    store.disputes.unshift(newDispute);
-    appendLocalAuditLog(store, {
+    await appendAuditLog(supabase, {
       actorId: currentUser.id,
       actorEmail: currentUser.email,
       action: normalizedKind === "report" ? "CREATE_REPORT" : "OPEN_DISPUTE",
       targetTable: "coris_disputes",
       targetId: newDispute.id,
-      metadata: { reason: newDispute.reason, transaction_id },
+      metadata: { reason: newDispute.reason, transaction_id: transaction_id || null },
     });
-    saveLocalStore(store);
-    return res.status(201).json({ dispute: newDispute });
+
+    return res.status(201).json({
+      dispute: { ...newDispute, reporter_name: currentUser.full_name },
+    });
   }
 
   // -------------------------------------------------------------------------
-  // 9. ADMINISTRATION COMPLÈTE & CONTRÔLE D'ACCÈS SERVEUR (Module 10)
+  // 8. ADMINISTRATION (protégée par JWT Supabase + rôle admin vérifié serveur)
   // -------------------------------------------------------------------------
   if (subPath.startsWith("/admin")) {
     if (!isAdminUser(currentUser)) {
@@ -1586,60 +1889,134 @@ export default async function corisHandler(req, res) {
     }
 
     if (method === "GET" && subPath === "/admin/overview") {
+      const [
+        { data: members },
+        { data: startups },
+        { data: offers },
+        { data: transactions },
+        { data: intermediaries },
+        { data: disputes },
+        settings,
+        { data: auditLogs },
+      ] = await Promise.all([
+        supabase
+          .from("coris_profiles")
+          .select("*")
+          .order("created_at", { ascending: false }),
+        supabase
+          .from("coris_startups")
+          .select("*")
+          .order("created_at", { ascending: true }),
+        supabase
+          .from("coris_offers")
+          .select(PUBLIC_OFFER_COLUMNS)
+          .order("created_at", { ascending: false }),
+        supabase
+          .from("coris_transactions")
+          .select("*")
+          .order("updated_at", { ascending: false }),
+        supabase
+          .from("coris_intermediaries")
+          .select("*")
+          .order("created_at", { ascending: false }),
+        supabase
+          .from("coris_disputes")
+          .select("*")
+          .order("created_at", { ascending: false }),
+        getPlatformSettings(supabase),
+        supabase
+          .from("coris_audit_logs")
+          .select("*")
+          .order("created_at", { ascending: false })
+          .limit(100),
+      ]);
+
+      const profilesMap = new Map((members || []).map((m) => [m.id, m]));
+      const startupsMap = new Map((startups || []).map((s) => [s.id, s]));
+      const intermediariesMap = new Map(
+        (intermediaries || []).map((i) => [i.id, i])
+      );
+
       return res.status(200).json({
-        members: store.profiles.map((p) => ({
-          ...p,
-          reputation: computeReputation(p),
+        members: (members || []).map((m) => ({
+          ...m,
+          reputation: computeReputation(m),
         })),
-        startups: store.startups,
-        offers: store.offers.map((o) => ({
+        startups: startups || [],
+        offers: (offers || []).map((o) => ({
           ...o,
-          source_startup:
-            store.startups.find((s) => s.id === o.source_startup_id) || null,
+          available_amount: Number(o.available_amount),
+          desired_amount: Number(o.desired_amount),
+          source_startup: startupsMap.get(o.source_startup_id) || null,
           sought_startup: o.sought_startup_id
-            ? store.startups.find((s) => s.id === o.sought_startup_id) || null
+            ? startupsMap.get(o.sought_startup_id) || null
             : null,
-          creator: sanitizePublicProfile(
-            store.profiles.find((p) => p.id === o.creator_id)
-          ),
+          creator: sanitizePublicProfile(profilesMap.get(o.creator_id)),
         })),
-        transactions: store.transactions.map((t) =>
-          redactTransactionForViewer(t, currentUser, store, store.startups)
+        transactions: (transactions || []).map((t) =>
+          redactTransactionForViewer(
+            t,
+            currentUser,
+            profilesMap,
+            startupsMap,
+            intermediariesMap
+          )
         ),
-        intermediaries: store.intermediaries,
-        disputes: store.disputes,
-        settings: store.settings,
-        audit_logs: store.audit_logs.slice(0, 100),
+        intermediaries: intermediaries || [],
+        disputes: (disputes || []).map((d) => ({
+          ...d,
+          reporter_name: profilesMap.get(d.reporter_id)?.full_name || "Membre",
+        })),
+        settings,
+        audit_logs: auditLogs || [],
       });
     }
 
-    // Gérer les membres & vérifications KYC
     if (method === "PATCH" && subPath.match(/^\/admin\/members\/[^/]+$/)) {
       const memberId = subPath.split("/")[3];
-      const member = store.profiles.find((p) => p.id === memberId);
-      if (!member) return res.status(404).json({ error: "Membre introuvable." });
-
       const { kyc_status, is_suspended, role, suspicious_flags } = req.body || {};
-      if (kyc_status && ["unverified", "pending", "verified", "rejected"].includes(kyc_status)) {
-        member.kyc_status = kyc_status;
+      const updates = { updated_at: new Date().toISOString() };
+
+      if (
+        kyc_status &&
+        ["unverified", "pending", "verified", "rejected"].includes(kyc_status)
+      ) {
+        updates.kyc_status = kyc_status;
       }
       if (typeof is_suspended === "boolean") {
-        if (member.id === currentUser.id && is_suspended) {
-          return res
-            .status(400)
-            .json({ error: "Vous ne pouvez pas suspendre votre propre compte." });
+        if (memberId === currentUser.id && is_suspended) {
+          return res.status(400).json({
+            error: "Vous ne pouvez pas suspendre votre propre compte.",
+          });
         }
-        member.is_suspended = is_suspended;
+        updates.is_suspended = is_suspended;
       }
-      if (role && ["member", "intermediary", "admin", "super_admin"].includes(role)) {
-        member.role = role;
+      if (
+        role &&
+        ["member", "intermediary", "admin", "super_admin"].includes(role)
+      ) {
+        if (role === "super_admin" && currentUser.role !== "super_admin") {
+          return res.status(403).json({
+            error: "Seul un super_admin peut attribuer le rôle super_admin.",
+          });
+        }
+        updates.role = role;
       }
       if (typeof suspicious_flags === "number" && suspicious_flags >= 0) {
-        member.suspicious_flags = suspicious_flags;
+        updates.suspicious_flags = suspicious_flags;
       }
-      member.updated_at = new Date().toISOString();
 
-      appendLocalAuditLog(store, {
+      const { data: updated, error } = await supabase
+        .from("coris_profiles")
+        .update(updates)
+        .eq("id", memberId)
+        .select("*")
+        .maybeSingle();
+
+      if (error) return res.status(500).json({ error: error.message });
+      if (!updated) return res.status(404).json({ error: "Membre introuvable." });
+
+      await appendAuditLog(supabase, {
         actorId: currentUser.id,
         actorEmail: currentUser.email,
         action: "ADMIN_UPDATE_MEMBER",
@@ -1647,13 +2024,12 @@ export default async function corisHandler(req, res) {
         targetId: memberId,
         metadata: { kyc_status, is_suspended, role, suspicious_flags },
       });
-      saveLocalStore(store);
+
       return res.status(200).json({
-        member: { ...member, reputation: computeReputation(member) },
+        member: { ...updated, reputation: computeReputation(updated) },
       });
     }
 
-    // Ajouter ou modifier une start-up (extensible au-delà de Reactor et MLC)
     if (method === "POST" && subPath === "/admin/startups") {
       const {
         name,
@@ -1674,29 +2050,34 @@ export default async function corisHandler(req, res) {
         .toLowerCase()
         .replace(/[^a-z0-9]+/g, "-")
         .replace(/(^-|-$)/g, "");
-      if (store.startups.some((s) => s.slug === computedSlug)) {
-        return res
-          .status(409)
-          .json({ error: "Une start-up avec cet identifiant existe déjà." });
+
+      const { data: newStartup, error } = await supabase
+        .from("coris_startups")
+        .insert([
+          {
+            slug: computedSlug,
+            name: String(name).trim(),
+            logo_url: String(logo_url || "").trim(),
+            credit_type: String(credit_type).trim(),
+            transfer_conditions: String(transfer_conditions).trim(),
+            recipient_identifier_label: String(
+              recipient_identifier_label || `Email du compte ${name}`
+            ).trim(),
+            transferability_rules: String(transferability_rules).trim(),
+            allows_internal_p2p: true,
+            external_recharge_non_transferable: true,
+            is_active: true,
+          },
+        ])
+        .select("*")
+        .single();
+
+      if (error) {
+        const status = error.code === "23505" ? 409 : 500;
+        return res.status(status).json({ error: error.message });
       }
-      const newStartup = {
-        id: `startup-${computedSlug}-${Date.now()}`,
-        slug: computedSlug,
-        name: String(name).trim(),
-        logo_url: String(logo_url || "").trim(),
-        credit_type: String(credit_type).trim(),
-        transfer_conditions: String(transfer_conditions).trim(),
-        recipient_identifier_label: String(
-          recipient_identifier_label || `Email du compte ${name}`
-        ).trim(),
-        transferability_rules: String(transferability_rules).trim(),
-        allows_internal_p2p: true,
-        external_recharge_non_transferable: true,
-        is_active: true,
-        created_at: new Date().toISOString(),
-      };
-      store.startups.push(newStartup);
-      appendLocalAuditLog(store, {
+
+      await appendAuditLog(supabase, {
         actorId: currentUser.id,
         actorEmail: currentUser.email,
         action: "ADMIN_CREATE_STARTUP",
@@ -1704,16 +2085,13 @@ export default async function corisHandler(req, res) {
         targetId: newStartup.id,
         metadata: { name: newStartup.name },
       });
-      saveLocalStore(store);
+
       return res.status(201).json({ startup: newStartup });
     }
 
     if (method === "PATCH" && subPath.match(/^\/admin\/startups\/[^/]+$/)) {
       const startupId = subPath.split("/")[3];
-      const startup = store.startups.find((s) => s.id === startupId);
-      if (!startup) return res.status(404).json({ error: "Start-up introuvable." });
-
-      const fields = [
+      const allowed = [
         "name",
         "logo_url",
         "credit_type",
@@ -1723,178 +2101,270 @@ export default async function corisHandler(req, res) {
         "is_active",
         "allows_internal_p2p",
       ];
-      for (const f of fields) {
+      const updates = { updated_at: new Date().toISOString() };
+      for (const f of allowed) {
         if (req.body && req.body[f] !== undefined) {
-          startup[f] = req.body[f];
+          updates[f] = req.body[f];
         }
       }
-      startup.updated_at = new Date().toISOString();
-      appendLocalAuditLog(store, {
+
+      const { data: updated, error } = await supabase
+        .from("coris_startups")
+        .update(updates)
+        .eq("id", startupId)
+        .select("*")
+        .maybeSingle();
+
+      if (error) return res.status(500).json({ error: error.message });
+      if (!updated) return res.status(404).json({ error: "Start-up introuvable." });
+
+      await appendAuditLog(supabase, {
         actorId: currentUser.id,
         actorEmail: currentUser.email,
         action: "ADMIN_UPDATE_STARTUP",
         targetTable: "coris_startups",
         targetId: startupId,
-        metadata: { name: startup.name, is_active: startup.is_active },
+        metadata: { name: updated.name, is_active: updated.is_active },
       });
-      saveLocalStore(store);
-      return res.status(200).json({ startup });
+
+      return res.status(200).json({ startup: updated });
     }
 
-    // Modération des offres
     if (method === "PATCH" && subPath.match(/^\/admin\/offers\/[^/]+$/)) {
       const offerId = subPath.split("/")[3];
-      const offer = store.offers.find((o) => o.id === offerId);
-      if (!offer) return res.status(404).json({ error: "Offre introuvable." });
       const { status } = req.body || {};
-      if (status && ["active", "paused", "closed", "flagged"].includes(status)) {
-        offer.status = status;
-        offer.updated_at = new Date().toISOString();
-        appendLocalAuditLog(store, {
-          actorId: currentUser.id,
-          actorEmail: currentUser.email,
-          action: "ADMIN_MODERATE_OFFER",
-          targetTable: "coris_offers",
-          targetId: offerId,
-          metadata: { status },
-        });
-        saveLocalStore(store);
+      if (!status || !["active", "paused", "closed", "flagged"].includes(status)) {
+        return res.status(400).json({ error: "Statut invalide." });
       }
-      return res.status(200).json({ offer });
+
+      const { data: updated, error } = await supabase
+        .from("coris_offers")
+        .update({ status, updated_at: new Date().toISOString() })
+        .eq("id", offerId)
+        .select(PUBLIC_OFFER_COLUMNS)
+        .maybeSingle();
+
+      if (error) return res.status(500).json({ error: error.message });
+      if (!updated) return res.status(404).json({ error: "Offre introuvable." });
+
+      await appendAuditLog(supabase, {
+        actorId: currentUser.id,
+        actorEmail: currentUser.email,
+        action: "ADMIN_MODERATE_OFFER",
+        targetTable: "coris_offers",
+        targetId: offerId,
+        metadata: { status },
+      });
+
+      return res.status(200).json({ offer: updated });
     }
 
-    // Supervision des transactions
     if (method === "PATCH" && subPath.match(/^\/admin\/transactions\/[^/]+$/)) {
       const txId = subPath.split("/")[3];
-      const tx = store.transactions.find((t) => t.id === txId);
-      if (!tx) return res.status(404).json({ error: "Transaction introuvable." });
-
       const { status, intermediary_id } = req.body || {};
+
+      const { data: currentTx } = await supabase
+        .from("coris_transactions")
+        .select("*")
+        .eq("id", txId)
+        .maybeSingle();
+      if (!currentTx) {
+        return res.status(404).json({ error: "Transaction introuvable." });
+      }
+
+      const updates = { updated_at: new Date().toISOString() };
       if (intermediary_id !== undefined) {
-        tx.intermediary_id = intermediary_id || null;
+        updates.intermediary_id = intermediary_id || null;
       }
       if (status && TRANSACTION_STATUSES.includes(status)) {
-        const previousStatus = tx.status;
-        tx.status = status;
-        if (status === "Terminée" && previousStatus !== "Terminée") {
-          const offer = store.offers.find((o) => o.id === tx.offer_id);
-          if (offer) offer.status = "closed";
-          const seller = store.profiles.find((p) => p.id === tx.seller_id);
-          const buyer = store.profiles.find((p) => p.id === tx.buyer_id);
-          if (seller) seller.verified_tx_count = Number(seller.verified_tx_count || 0) + 1;
-          if (buyer) buyer.verified_tx_count = Number(buyer.verified_tx_count || 0) + 1;
-        }
+        updates.status = status;
       }
-      tx.updated_at = new Date().toISOString();
-      appendLocalAuditLog(store, {
+
+      // Opération atomique conditionnée à l'état lu pour éviter double incrémentation
+      const { data: updatedTx, error } = await supabase
+        .from("coris_transactions")
+        .update(updates)
+        .eq("id", txId)
+        .eq("status", currentTx.status)
+        .select("*")
+        .maybeSingle();
+
+      if (error) return res.status(500).json({ error: error.message });
+      if (!updatedTx) {
+        return res.status(409).json({
+          error: "La transaction a été modifiée simultanément. Rechargez la vue.",
+        });
+      }
+
+      if (
+        updatedTx.status === "Terminée" &&
+        currentTx.status !== "Terminée"
+      ) {
+        await finalizeCompletedTransaction(supabase, updatedTx);
+      }
+
+      await appendAuditLog(supabase, {
         actorId: currentUser.id,
         actorEmail: currentUser.email,
         action: "ADMIN_UPDATE_TRANSACTION",
         targetTable: "coris_transactions",
         targetId: txId,
-        metadata: { status: tx.status, intermediary_id: tx.intermediary_id },
+        metadata: {
+          previous_status: currentTx.status,
+          status: updatedTx.status,
+          intermediary_id: updatedTx.intermediary_id,
+        },
       });
-      saveLocalStore(store);
+
       return res.status(200).json({
-        transaction: redactTransactionForViewer(tx, currentUser, store, store.startups),
+        transaction: await hydrateTransaction(supabase, updatedTx, currentUser),
       });
     }
 
-    // Gestion des intermédiaires reconnus (Étape 8)
     if (method === "POST" && subPath === "/admin/intermediaries") {
-      const { full_name, email, country, specialty, max_recommended_amount, kyc_verified, notes } =
-        req.body || {};
+      const {
+        full_name,
+        email,
+        country,
+        specialty,
+        max_recommended_amount,
+        kyc_verified,
+        notes,
+      } = req.body || {};
       if (!full_name || !email || !country) {
-        return res
-          .status(400)
-          .json({ error: "Nom complet, email et pays requis pour l'intermédiaire." });
+        return res.status(400).json({
+          error: "Nom complet, email et pays requis pour l'intermédiaire.",
+        });
       }
-      const linkedProfile = store.profiles.find(
-        (p) => p.email.toLowerCase() === String(email).trim().toLowerCase()
-      );
-      const newIntermediary = {
-        id: `inter-${crypto.randomUUID()}`,
-        user_id: linkedProfile?.id || null,
-        full_name: String(full_name).trim(),
-        email: String(email).trim().toLowerCase(),
-        country: String(country).trim(),
-        specialty: String(specialty || "Médiation P2P start-up & liquidités").trim(),
-        kyc_verified: Boolean(kyc_verified),
-        status: kyc_verified ? "active" : "pending",
-        max_recommended_amount: Number(max_recommended_amount || 5000),
-        completed_interventions: 0,
-        notes: String(notes || "").trim(),
-        created_at: new Date().toISOString(),
-      };
+
+      const normalizedEmail = String(email).trim().toLowerCase();
+      const { data: linkedProfile } = await supabase
+        .from("coris_profiles")
+        .select("id, role")
+        .eq("email", normalizedEmail)
+        .maybeSingle();
+
+      const { data: newInter, error } = await supabase
+        .from("coris_intermediaries")
+        .insert([
+          {
+            user_id: linkedProfile?.id || null,
+            full_name: String(full_name).trim(),
+            email: normalizedEmail,
+            country: String(country).trim(),
+            specialty: String(
+              specialty || "Médiation P2P start-up & liquidités"
+            ).trim(),
+            kyc_verified: Boolean(kyc_verified),
+            status: kyc_verified ? "active" : "pending",
+            max_recommended_amount: Number(max_recommended_amount || 5000),
+            completed_interventions: 0,
+            notes: String(notes || "").trim(),
+          },
+        ])
+        .select("*")
+        .single();
+
+      if (error) return res.status(500).json({ error: error.message });
+
       if (linkedProfile && linkedProfile.role === "member") {
-        linkedProfile.role = "intermediary";
+        await supabase
+          .from("coris_profiles")
+          .update({ role: "intermediary", updated_at: new Date().toISOString() })
+          .eq("id", linkedProfile.id);
       }
-      store.intermediaries.push(newIntermediary);
-      appendLocalAuditLog(store, {
+
+      await appendAuditLog(supabase, {
         actorId: currentUser.id,
         actorEmail: currentUser.email,
         action: "ADMIN_ADD_INTERMEDIARY",
         targetTable: "coris_intermediaries",
-        targetId: newIntermediary.id,
-        metadata: { full_name: newIntermediary.full_name, kyc_verified: newIntermediary.kyc_verified },
+        targetId: newInter.id,
+        metadata: {
+          full_name: newInter.full_name,
+          kyc_verified: newInter.kyc_verified,
+        },
       });
-      saveLocalStore(store);
-      return res.status(201).json({ intermediary: newIntermediary });
+
+      return res.status(201).json({ intermediary: newInter });
     }
 
     if (method === "PATCH" && subPath.match(/^\/admin\/intermediaries\/[^/]+$/)) {
       const interId = subPath.split("/")[3];
-      const inter = store.intermediaries.find((i) => i.id === interId);
-      if (!inter) return res.status(404).json({ error: "Intermédiaire introuvable." });
       const { status, kyc_verified, max_recommended_amount, notes } = req.body || {};
+      const updates = { updated_at: new Date().toISOString() };
       if (status && ["pending", "active", "suspended"].includes(status)) {
-        inter.status = status;
+        updates.status = status;
       }
-      if (typeof kyc_verified === "boolean") inter.kyc_verified = kyc_verified;
+      if (typeof kyc_verified === "boolean") updates.kyc_verified = kyc_verified;
       if (typeof max_recommended_amount === "number") {
-        inter.max_recommended_amount = max_recommended_amount;
+        updates.max_recommended_amount = max_recommended_amount;
       }
-      if (notes !== undefined) inter.notes = String(notes);
-      inter.updated_at = new Date().toISOString();
-      appendLocalAuditLog(store, {
+      if (notes !== undefined) updates.notes = String(notes);
+
+      const { data: updated, error } = await supabase
+        .from("coris_intermediaries")
+        .update(updates)
+        .eq("id", interId)
+        .select("*")
+        .maybeSingle();
+
+      if (error) return res.status(500).json({ error: error.message });
+      if (!updated) {
+        return res.status(404).json({ error: "Intermédiaire introuvable." });
+      }
+
+      await appendAuditLog(supabase, {
         actorId: currentUser.id,
         actorEmail: currentUser.email,
         action: "ADMIN_UPDATE_INTERMEDIARY",
         targetTable: "coris_intermediaries",
         targetId: interId,
-        metadata: { status: inter.status, kyc_verified: inter.kyc_verified },
+        metadata: { status: updated.status, kyc_verified: updated.kyc_verified },
       });
-      saveLocalStore(store);
-      return res.status(200).json({ intermediary: inter });
+
+      return res.status(200).json({ intermediary: updated });
     }
 
-    // Résolution des litiges & signalements
     if (method === "PATCH" && subPath.match(/^\/admin\/disputes\/[^/]+$/)) {
       const dispId = subPath.split("/")[3];
-      const disp = store.disputes.find((d) => d.id === dispId);
-      if (!disp) return res.status(404).json({ error: "Dossier introuvable." });
       const { status, admin_resolution } = req.body || {};
-      if (status && ["open", "investigating", "resolved", "dismissed"].includes(status)) {
-        disp.status = status;
+      const updates = {
+        resolved_by: currentUser.id,
+        updated_at: new Date().toISOString(),
+      };
+      if (
+        status &&
+        ["open", "investigating", "resolved", "dismissed"].includes(status)
+      ) {
+        updates.status = status;
       }
       if (admin_resolution !== undefined) {
-        disp.admin_resolution = String(admin_resolution).trim();
+        updates.admin_resolution = String(admin_resolution).trim();
       }
-      disp.resolved_by = currentUser.id;
-      disp.updated_at = new Date().toISOString();
-      appendLocalAuditLog(store, {
+
+      const { data: updated, error } = await supabase
+        .from("coris_disputes")
+        .update(updates)
+        .eq("id", dispId)
+        .select("*")
+        .maybeSingle();
+
+      if (error) return res.status(500).json({ error: error.message });
+      if (!updated) return res.status(404).json({ error: "Dossier introuvable." });
+
+      await appendAuditLog(supabase, {
         actorId: currentUser.id,
         actorEmail: currentUser.email,
         action: "ADMIN_RESOLVE_DISPUTE",
         targetTable: "coris_disputes",
         targetId: dispId,
-        metadata: { status: disp.status },
+        metadata: { status: updated.status },
       });
-      saveLocalStore(store);
-      return res.status(200).json({ dispute: disp });
+
+      return res.status(200).json({ dispute: updated });
     }
 
-    // Paramètres de sécurité & commissions (Étapes 8, 10, 11)
     if (method === "PUT" && subPath === "/admin/settings") {
       const {
         intermediary_amount_threshold,
@@ -1906,46 +2376,131 @@ export default async function corisHandler(req, res) {
         maintenance_mode,
       } = req.body || {};
 
-      if (typeof intermediary_amount_threshold === "number" && intermediary_amount_threshold >= 0) {
-        store.settings.intermediary_amount_threshold = intermediary_amount_threshold;
+      const updates = {
+        id: "default",
+        updated_by: currentUser.id,
+        updated_at: new Date().toISOString(),
+      };
+
+      if (
+        typeof intermediary_amount_threshold === "number" &&
+        intermediary_amount_threshold >= 0
+      ) {
+        updates.intermediary_amount_threshold = intermediary_amount_threshold;
       }
-      if (typeof intermediary_min_tx_threshold === "number" && intermediary_min_tx_threshold >= 0) {
-        store.settings.intermediary_min_tx_threshold = intermediary_min_tx_threshold;
+      if (
+        typeof intermediary_min_tx_threshold === "number" &&
+        intermediary_min_tx_threshold >= 0
+      ) {
+        updates.intermediary_min_tx_threshold = intermediary_min_tx_threshold;
       }
       if (typeof max_unverified_amount === "number" && max_unverified_amount >= 0) {
-        store.settings.max_unverified_amount = max_unverified_amount;
+        updates.max_unverified_amount = max_unverified_amount;
       }
       if (typeof require_independent_verification_crypto === "boolean") {
-        store.settings.require_independent_verification_crypto =
+        updates.require_independent_verification_crypto =
           require_independent_verification_crypto;
       }
       if (typeof commissions_enabled === "boolean") {
-        store.settings.commissions_enabled = commissions_enabled;
+        updates.commissions_enabled = commissions_enabled;
       }
       if (
         typeof commission_rate_percent === "number" &&
         commission_rate_percent >= 0 &&
         commission_rate_percent <= 20
       ) {
-        store.settings.commission_rate_percent = commission_rate_percent;
+        updates.commission_rate_percent = commission_rate_percent;
       }
       if (typeof maintenance_mode === "boolean") {
-        store.settings.maintenance_mode = maintenance_mode;
+        updates.maintenance_mode = maintenance_mode;
       }
-      store.settings.updated_at = new Date().toISOString();
 
-      appendLocalAuditLog(store, {
+      const { data: saved, error } = await supabase
+        .from("coris_platform_settings")
+        .upsert([updates], { onConflict: "id" })
+        .select("*")
+        .single();
+
+      if (error) return res.status(500).json({ error: error.message });
+
+      await appendAuditLog(supabase, {
         actorId: currentUser.id,
         actorEmail: currentUser.email,
         action: "ADMIN_UPDATE_SETTINGS",
         targetTable: "coris_platform_settings",
         targetId: "default",
-        metadata: store.settings,
+        metadata: saved,
       });
-      saveLocalStore(store);
-      return res.status(200).json({ settings: store.settings });
+
+      return res.status(200).json({ settings: saved });
     }
   }
 
-  return res.status(404).json({ error: "Point d'accès CORIS REACTOR introuvable." });
+  return res
+    .status(404)
+    .json({ error: "Point d'accès CORIS REACTOR introuvable." });
+}
+
+async function finalizeCompletedTransaction(supabase, tx) {
+  const now = new Date().toISOString();
+  await supabase
+    .from("coris_offers")
+    .update({ status: "closed", updated_at: now })
+    .eq("id", tx.offer_id)
+    .neq("status", "closed");
+
+  const [{ data: seller }, { data: buyer }] = await Promise.all([
+    supabase
+      .from("coris_profiles")
+      .select("id, verified_tx_count")
+      .eq("id", tx.seller_id)
+      .maybeSingle(),
+    supabase
+      .from("coris_profiles")
+      .select("id, verified_tx_count")
+      .eq("id", tx.buyer_id)
+      .maybeSingle(),
+  ]);
+
+  if (seller) {
+    await supabase
+      .from("coris_profiles")
+      .update({
+        verified_tx_count: Number(seller.verified_tx_count || 0) + 1,
+        updated_at: now,
+      })
+      .eq("id", seller.id)
+      .eq("verified_tx_count", Number(seller.verified_tx_count || 0));
+  }
+  if (buyer) {
+    await supabase
+      .from("coris_profiles")
+      .update({
+        verified_tx_count: Number(buyer.verified_tx_count || 0) + 1,
+        updated_at: now,
+      })
+      .eq("id", buyer.id)
+      .eq("verified_tx_count", Number(buyer.verified_tx_count || 0));
+  }
+  if (tx.intermediary_id) {
+    const { data: inter } = await supabase
+      .from("coris_intermediaries")
+      .select("id, completed_interventions")
+      .eq("id", tx.intermediary_id)
+      .maybeSingle();
+    if (inter) {
+      await supabase
+        .from("coris_intermediaries")
+        .update({
+          completed_interventions:
+            Number(inter.completed_interventions || 0) + 1,
+          updated_at: now,
+        })
+        .eq("id", inter.id)
+        .eq(
+          "completed_interventions",
+          Number(inter.completed_interventions || 0)
+        );
+    }
+  }
 }

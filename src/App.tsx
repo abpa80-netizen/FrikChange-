@@ -75,8 +75,15 @@ export default function App() {
 
   const loadPublicData = useCallback(async () => {
     try {
-      const [cfg, stRes, offRes, intRes, sumRes] = await Promise.all([
-        corisRequest<CorisConfig>("/config"),
+      const cfg = await corisRequest<CorisConfig>("/config");
+      setConfig(cfg);
+      initSupabaseFromConfig(cfg);
+
+      if (!cfg.supabaseConfigured || !cfg.supabaseSchemaReady) {
+        return cfg;
+      }
+
+      const [stRes, offRes, intRes, sumRes] = await Promise.all([
         corisRequest<{ startups: CorisStartup[] }>("/startups"),
         corisRequest<{ offers: CorisOffer[] }>("/offers"),
         corisRequest<{
@@ -85,8 +92,6 @@ export default function App() {
         }>("/intermediaries"),
         corisRequest<typeof summary>("/dashboard-summary"),
       ]);
-      setConfig(cfg);
-      initSupabaseFromConfig(cfg);
       setStartups(stRes.startups || []);
       setOffers(offRes.offers || []);
       setIntermediaries(intRes.intermediaries || []);
@@ -117,11 +122,20 @@ export default function App() {
 
   useEffect(() => {
     let mounted = true;
+    let subscription: { unsubscribe: () => void } | null = null;
+
     (async () => {
       const cfg = await loadPublicData();
       if (!mounted || !cfg) return;
       const sb = getSupabaseClient();
       if (sb) {
+        const { data: authListener } = sb.auth.onAuthStateChange(
+          (_event, session) => {
+            setAuthToken(session?.access_token || null);
+          }
+        );
+        subscription = authListener.subscription;
+
         const { data } = await sb.auth.getSession();
         if (data?.session?.access_token) {
           setAuthToken(data.session.access_token);
@@ -139,6 +153,7 @@ export default function App() {
     })();
     return () => {
       mounted = false;
+      subscription?.unsubscribe();
     };
   }, [loadPublicData, loadAuthenticatedData]);
 

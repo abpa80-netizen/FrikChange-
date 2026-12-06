@@ -213,8 +213,7 @@ export interface CorisConfig {
   supabaseUrl: string | null;
   supabaseAnonKey: string | null;
   supabaseSchemaReady: boolean;
-  authMode: "supabase" | "server_session";
-  hasInitialAdmin: boolean;
+  authMode: "supabase";
   transactionStatuses: TransactionStatus[];
   settings: PlatformSettings;
 }

@@ -254,10 +254,10 @@ AS $$
   );
 $$;
 
--- Profiles
+-- Profiles (chaque membre lit uniquement son propre profil ; les vues publiques passent par l'API serveur filtrée)
 DROP POLICY IF EXISTS "coris_profiles_select_public" ON public.coris_profiles;
-CREATE POLICY "coris_profiles_select_public" ON public.coris_profiles
-  FOR SELECT USING (auth.uid() IS NOT NULL);
+CREATE POLICY "coris_profiles_select_self" ON public.coris_profiles
+  FOR SELECT USING (auth.uid() = id OR public.coris_is_admin());
 
 DROP POLICY IF EXISTS "coris_profiles_update_self" ON public.coris_profiles;
 CREATE POLICY "coris_profiles_update_self" ON public.coris_profiles
@@ -266,6 +266,11 @@ CREATE POLICY "coris_profiles_update_self" ON public.coris_profiles
     auth.uid() = id
     AND role = (SELECT p.role FROM public.coris_profiles p WHERE p.id = auth.uid())
     AND is_suspended = (SELECT p.is_suspended FROM public.coris_profiles p WHERE p.id = auth.uid())
+    AND kyc_status = (SELECT p.kyc_status FROM public.coris_profiles p WHERE p.id = auth.uid())
+    AND verified_tx_count = (SELECT p.verified_tx_count FROM public.coris_profiles p WHERE p.id = auth.uid())
+    AND dispute_count = (SELECT p.dispute_count FROM public.coris_profiles p WHERE p.id = auth.uid())
+    AND reports_count = (SELECT p.reports_count FROM public.coris_profiles p WHERE p.id = auth.uid())
+    AND suspicious_flags = (SELECT p.suspicious_flags FROM public.coris_profiles p WHERE p.id = auth.uid())
   );
 
 DROP POLICY IF EXISTS "coris_profiles_admin_all" ON public.coris_profiles;
@@ -281,11 +286,10 @@ DROP POLICY IF EXISTS "coris_startups_admin_write" ON public.coris_startups;
 CREATE POLICY "coris_startups_admin_write" ON public.coris_startups
   FOR ALL USING (public.coris_is_admin());
 
--- Offres (attention : la vue publique client ne doit pas lire private_receiving_details directement ;
--- le backend filtre private_receiving_details jusqu'à l'accord confirmé)
+-- Offres : lecture directe restreinte au créateur ou admin (le Marketplace public passe par l'API serveur sans private_receiving_details)
 DROP POLICY IF EXISTS "coris_offers_select_active" ON public.coris_offers;
 CREATE POLICY "coris_offers_select_active" ON public.coris_offers
-  FOR SELECT USING (status = 'active' OR creator_id = auth.uid() OR public.coris_is_admin());
+  FOR SELECT USING (creator_id = auth.uid() OR public.coris_is_admin());
 
 DROP POLICY IF EXISTS "coris_offers_insert_owner" ON public.coris_offers;
 CREATE POLICY "coris_offers_insert_owner" ON public.coris_offers
@@ -293,9 +297,10 @@ CREATE POLICY "coris_offers_insert_owner" ON public.coris_offers
 
 DROP POLICY IF EXISTS "coris_offers_update_owner" ON public.coris_offers;
 CREATE POLICY "coris_offers_update_owner" ON public.coris_offers
-  FOR UPDATE USING (auth.uid() = creator_id OR public.coris_is_admin());
+  FOR UPDATE USING (public.coris_is_admin());
 
--- Transactions (uniquement les parties impliquées, l'intermédiaire assigné ou l'admin)
+-- Transactions : lecture par les parties impliquées (sans coordonnées avant accord via API serveur) ;
+-- toute mutation (statuts, confirmations, preuves) passe exclusivement par les contrôles atomiques serveur
 DROP POLICY IF EXISTS "coris_tx_select_parties" ON public.coris_transactions;
 CREATE POLICY "coris_tx_select_parties" ON public.coris_transactions
   FOR SELECT USING (
@@ -309,14 +314,9 @@ CREATE POLICY "coris_tx_select_parties" ON public.coris_transactions
   );
 
 DROP POLICY IF EXISTS "coris_tx_insert_buyer" ON public.coris_transactions;
-CREATE POLICY "coris_tx_insert_buyer" ON public.coris_transactions
-  FOR INSERT WITH CHECK (auth.uid() = buyer_id);
-
 DROP POLICY IF EXISTS "coris_tx_update_parties" ON public.coris_transactions;
-CREATE POLICY "coris_tx_update_parties" ON public.coris_transactions
-  FOR UPDATE USING (
-    auth.uid() = seller_id OR auth.uid() = buyer_id OR public.coris_is_admin()
-  );
+CREATE POLICY "coris_tx_admin_only_write" ON public.coris_transactions
+  FOR ALL USING (public.coris_is_admin());
 
 -- Messages (uniquement expéditeur, destinataire ou admin)
 DROP POLICY IF EXISTS "coris_messages_select_parties" ON public.coris_messages;
@@ -329,10 +329,10 @@ DROP POLICY IF EXISTS "coris_messages_insert_sender" ON public.coris_messages;
 CREATE POLICY "coris_messages_insert_sender" ON public.coris_messages
   FOR INSERT WITH CHECK (auth.uid() = sender_id);
 
--- Intermédiaires (lecture publique des actifs, gestion admin)
+-- Intermédiaires (email protégé : lecture directe admin uniquement, annuaire public servi sans email via API serveur)
 DROP POLICY IF EXISTS "coris_intermediaries_select" ON public.coris_intermediaries;
 CREATE POLICY "coris_intermediaries_select" ON public.coris_intermediaries
-  FOR SELECT USING (status = 'active' OR public.coris_is_admin());
+  FOR SELECT USING (public.coris_is_admin());
 
 DROP POLICY IF EXISTS "coris_intermediaries_admin" ON public.coris_intermediaries;
 CREATE POLICY "coris_intermediaries_admin" ON public.coris_intermediaries
