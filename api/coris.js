@@ -1448,43 +1448,30 @@ export default async function corisHandler(req, res) {
       });
     }
 
-    const confirmCol = isSeller
-      ? "seller_received_confirmed"
-      : "buyer_received_confirmed";
-    if (tx[confirmCol]) {
-      return res.status(409).json({
-        error: "Vous avez déjà confirmé la réception pour cette transaction.",
-      });
+    // Confirmation atomique dans PostgreSQL (verrou FOR UPDATE) pour éviter
+    // qu'une confirmation simultanée écrase celle de l'autre participant.
+    const requiresIndependent =
+      Boolean(settings.require_independent_verification_crypto) &&
+      tx.exchange_category === "internal_to_external" &&
+      (tx.target_asset === "USDT" || tx.target_asset === "USDC") &&
+      Boolean(tx.intermediary_required);
+
+    const { data: updatedTx, error } = await supabase.rpc(
+      "coris_confirm_receipt",
+      {
+        p_transaction_id: txId,
+        p_user_id: currentUser.id,
+        p_require_independent_verification: requiresIndependent,
+      }
+    );
+
+    if (error) {
+      const message = String(error.message || "");
+      if (/CORIS_|not found|already confirmed|not allowed|invalid status/i.test(message)) {
+        return res.status(409).json({ error: message.replace(/^CORIS_/, "") });
+      }
+      return res.status(500).json({ error: "Échec de confirmation de réception." });
     }
-
-    const otherReceived = isSeller
-      ? Boolean(tx.buyer_received_confirmed)
-      : Boolean(tx.seller_received_confirmed);
-
-    let nextStatus = "Réception confirmée";
-    if (otherReceived) {
-      const requiresIndependent =
-        Boolean(settings.require_independent_verification_crypto) &&
-        tx.exchange_category === "internal_to_external" &&
-        (tx.target_asset === "USDT" || tx.target_asset === "USDC") &&
-        Boolean(tx.intermediary_required);
-      nextStatus = requiresIndependent ? "Vérification indépendante" : "Terminée";
-    }
-
-    const { data: updatedTx, error } = await supabase
-      .from("coris_transactions")
-      .update({
-        [confirmCol]: true,
-        status: nextStatus,
-        updated_at: new Date().toISOString(),
-      })
-      .eq("id", txId)
-      .eq(confirmCol, false)
-      .in("status", ["Preuve déposée", "Réception confirmée"])
-      .select("*")
-      .maybeSingle();
-
-    if (error) return res.status(500).json({ error: error.message });
     if (!updatedTx) {
       return res.status(409).json({
         error: "Conflit d'état lors de la confirmation. Rechargez la transaction.",
@@ -1612,6 +1599,8 @@ export default async function corisHandler(req, res) {
       return res.status(403).json({ error: "Accès refusé." });
     }
 
+    // Annulation uniquement avant tout dépôt de preuve. Après une preuve,
+    // le dossier doit suivre le processus de litige.
     const { data: updatedTx, error } = await supabase
       .from("coris_transactions")
       .update({
@@ -1619,14 +1608,18 @@ export default async function corisHandler(req, res) {
         updated_at: new Date().toISOString(),
       })
       .eq("id", txId)
-      .not("status", "in", '("Terminée","Annulée")')
+      .in("status", ["En attente d'acceptation", "Accord confirmé", "Transfert en cours"])
+      .is("seller_transfer_proof", null)
+      .is("buyer_transfer_proof", null)
+      .eq("seller_received_confirmed", false)
+      .eq("buyer_received_confirmed", false)
       .select("*")
       .maybeSingle();
 
     if (error) return res.status(500).json({ error: error.message });
     if (!updatedTx) {
       return res.status(409).json({
-        error: "Impossible d'annuler une transaction déjà terminée ou annulée.",
+        error: "Annulation impossible après dépôt d'une preuve ou confirmation de réception. Ouvrez un litige si nécessaire.",
       });
     }
 
@@ -1991,13 +1984,18 @@ export default async function corisHandler(req, res) {
         }
         updates.is_suspended = is_suspended;
       }
-      if (
-        role &&
-        ["member", "intermediary", "admin", "super_admin"].includes(role)
-      ) {
-        if (role === "super_admin" && currentUser.role !== "super_admin") {
+      if (role !== undefined) {
+        if (!["member", "intermediary", "admin", "super_admin"].includes(role)) {
+          return res.status(400).json({ error: "Rôle demandé invalide." });
+        }
+        if (currentUser.role !== "super_admin") {
           return res.status(403).json({
-            error: "Seul un super_admin peut attribuer le rôle super_admin.",
+            error: "Seul un super_admin peut modifier les rôles des membres.",
+          });
+        }
+        if (memberId === currentUser.id && role !== currentUser.role) {
+          return res.status(400).json({
+            error: "Vous ne pouvez pas modifier votre propre rôle.",
           });
         }
         updates.role = role;
