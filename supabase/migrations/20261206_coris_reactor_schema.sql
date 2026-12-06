@@ -226,9 +226,12 @@ CREATE TABLE IF NOT EXISTS public.coris_audit_logs (
 );
 
 -- ============================================================================
--- ROW LEVEL SECURITY (RLS) STRICT
+-- ROW LEVEL SECURITY (RLS) - DENY DIRECT CLIENT ACCESS
+-- All CORIS data access is performed by the trusted server API using the
+-- Supabase service_role key stored only in server-side environment variables.
+-- The anon/authenticated roles must never read profile/KYC/contact/payment data
+-- or mutate transaction state directly from a browser.
 -- ============================================================================
-
 ALTER TABLE public.coris_profiles ENABLE ROW LEVEL SECURITY;
 ALTER TABLE public.coris_startups ENABLE ROW LEVEL SECURITY;
 ALTER TABLE public.coris_offers ENABLE ROW LEVEL SECURITY;
@@ -239,127 +242,63 @@ ALTER TABLE public.coris_disputes ENABLE ROW LEVEL SECURITY;
 ALTER TABLE public.coris_platform_settings ENABLE ROW LEVEL SECURITY;
 ALTER TABLE public.coris_audit_logs ENABLE ROW LEVEL SECURITY;
 
--- Fonction utilitaire RLS : vérifier si l'utilisateur courant est admin
-CREATE OR REPLACE FUNCTION public.coris_is_admin()
-RETURNS BOOLEAN
-LANGUAGE sql
-SECURITY DEFINER
-STABLE
-AS $$
-  SELECT EXISTS (
-    SELECT 1 FROM public.coris_profiles
-    WHERE id = auth.uid()
-      AND role IN ('admin', 'super_admin')
-      AND is_suspended = FALSE
-  );
-$$;
+-- Remove the earlier broad policies. No direct browser role receives table
+-- privileges; service_role bypasses RLS and is used exclusively by the server.
+DO $$
+DECLARE t TEXT;
+BEGIN
+  FOREACH t IN ARRAY ARRAY[
+    'coris_profiles','coris_startups','coris_offers','coris_intermediaries',
+    'coris_transactions','coris_messages','coris_disputes',
+    'coris_platform_settings','coris_audit_logs'
+  ] LOOP
+    EXECUTE format('DROP POLICY IF EXISTS %I ON public.%I', 'coris_profiles_select_public', t);
+    EXECUTE format('DROP POLICY IF EXISTS %I ON public.%I', 'coris_profiles_update_self', t);
+    EXECUTE format('DROP POLICY IF EXISTS %I ON public.%I', 'coris_profiles_admin_all', t);
+    EXECUTE format('DROP POLICY IF EXISTS %I ON public.%I', 'coris_startups_select_all', t);
+    EXECUTE format('DROP POLICY IF EXISTS %I ON public.%I', 'coris_startups_admin_write', t);
+    EXECUTE format('DROP POLICY IF EXISTS %I ON public.%I', 'coris_offers_select_active', t);
+    EXECUTE format('DROP POLICY IF EXISTS %I ON public.%I', 'coris_offers_insert_owner', t);
+    EXECUTE format('DROP POLICY IF EXISTS %I ON public.%I', 'coris_offers_update_owner', t);
+    EXECUTE format('DROP POLICY IF EXISTS %I ON public.%I', 'coris_tx_select_parties', t);
+    EXECUTE format('DROP POLICY IF EXISTS %I ON public.%I', 'coris_tx_insert_buyer', t);
+    EXECUTE format('DROP POLICY IF EXISTS %I ON public.%I', 'coris_tx_update_parties', t);
+    EXECUTE format('DROP POLICY IF EXISTS %I ON public.%I', 'coris_messages_select_parties', t);
+    EXECUTE format('DROP POLICY IF EXISTS %I ON public.%I', 'coris_messages_insert_sender', t);
+    EXECUTE format('DROP POLICY IF EXISTS %I ON public.%I', 'coris_intermediaries_select', t);
+    EXECUTE format('DROP POLICY IF EXISTS %I ON public.%I', 'coris_intermediaries_admin', t);
+    EXECUTE format('DROP POLICY IF EXISTS %I ON public.%I', 'coris_disputes_select', t);
+    EXECUTE format('DROP POLICY IF EXISTS %I ON public.%I', 'coris_disputes_insert', t);
+    EXECUTE format('DROP POLICY IF EXISTS %I ON public.%I', 'coris_disputes_admin', t);
+    EXECUTE format('DROP POLICY IF EXISTS %I ON public.%I', 'coris_settings_read', t);
+    EXECUTE format('DROP POLICY IF EXISTS %I ON public.%I', 'coris_settings_admin', t);
+    EXECUTE format('DROP POLICY IF EXISTS %I ON public.%I', 'coris_audit_admin_read', t);
+  END LOOP;
+END $$;
 
--- Profiles
-DROP POLICY IF EXISTS "coris_profiles_select_public" ON public.coris_profiles;
-CREATE POLICY "coris_profiles_select_public" ON public.coris_profiles
-  FOR SELECT USING (auth.uid() IS NOT NULL);
+REVOKE ALL PRIVILEGES ON TABLE
+  public.coris_profiles,
+  public.coris_startups,
+  public.coris_offers,
+  public.coris_intermediaries,
+  public.coris_transactions,
+  public.coris_messages,
+  public.coris_disputes,
+  public.coris_platform_settings,
+  public.coris_audit_logs
+FROM anon, authenticated;
 
-DROP POLICY IF EXISTS "coris_profiles_update_self" ON public.coris_profiles;
-CREATE POLICY "coris_profiles_update_self" ON public.coris_profiles
-  FOR UPDATE USING (auth.uid() = id)
-  WITH CHECK (
-    auth.uid() = id
-    AND role = (SELECT p.role FROM public.coris_profiles p WHERE p.id = auth.uid())
-    AND is_suspended = (SELECT p.is_suspended FROM public.coris_profiles p WHERE p.id = auth.uid())
-  );
+GRANT ALL PRIVILEGES ON TABLE
+  public.coris_profiles,
+  public.coris_startups,
+  public.coris_offers,
+  public.coris_intermediaries,
+  public.coris_transactions,
+  public.coris_messages,
+  public.coris_disputes,
+  public.coris_platform_settings,
+  public.coris_audit_logs
+TO service_role;
 
-DROP POLICY IF EXISTS "coris_profiles_admin_all" ON public.coris_profiles;
-CREATE POLICY "coris_profiles_admin_all" ON public.coris_profiles
-  FOR ALL USING (public.coris_is_admin());
-
--- Startups (lecture publique, écriture admin uniquement)
-DROP POLICY IF EXISTS "coris_startups_select_all" ON public.coris_startups;
-CREATE POLICY "coris_startups_select_all" ON public.coris_startups
-  FOR SELECT USING (TRUE);
-
-DROP POLICY IF EXISTS "coris_startups_admin_write" ON public.coris_startups;
-CREATE POLICY "coris_startups_admin_write" ON public.coris_startups
-  FOR ALL USING (public.coris_is_admin());
-
--- Offres (attention : la vue publique client ne doit pas lire private_receiving_details directement ;
--- le backend filtre private_receiving_details jusqu'à l'accord confirmé)
-DROP POLICY IF EXISTS "coris_offers_select_active" ON public.coris_offers;
-CREATE POLICY "coris_offers_select_active" ON public.coris_offers
-  FOR SELECT USING (status = 'active' OR creator_id = auth.uid() OR public.coris_is_admin());
-
-DROP POLICY IF EXISTS "coris_offers_insert_owner" ON public.coris_offers;
-CREATE POLICY "coris_offers_insert_owner" ON public.coris_offers
-  FOR INSERT WITH CHECK (auth.uid() = creator_id);
-
-DROP POLICY IF EXISTS "coris_offers_update_owner" ON public.coris_offers;
-CREATE POLICY "coris_offers_update_owner" ON public.coris_offers
-  FOR UPDATE USING (auth.uid() = creator_id OR public.coris_is_admin());
-
--- Transactions (uniquement les parties impliquées, l'intermédiaire assigné ou l'admin)
-DROP POLICY IF EXISTS "coris_tx_select_parties" ON public.coris_transactions;
-CREATE POLICY "coris_tx_select_parties" ON public.coris_transactions
-  FOR SELECT USING (
-    auth.uid() = seller_id
-    OR auth.uid() = buyer_id
-    OR EXISTS (
-      SELECT 1 FROM public.coris_intermediaries i
-      WHERE i.id = intermediary_id AND i.user_id = auth.uid()
-    )
-    OR public.coris_is_admin()
-  );
-
-DROP POLICY IF EXISTS "coris_tx_insert_buyer" ON public.coris_transactions;
-CREATE POLICY "coris_tx_insert_buyer" ON public.coris_transactions
-  FOR INSERT WITH CHECK (auth.uid() = buyer_id);
-
-DROP POLICY IF EXISTS "coris_tx_update_parties" ON public.coris_transactions;
-CREATE POLICY "coris_tx_update_parties" ON public.coris_transactions
-  FOR UPDATE USING (
-    auth.uid() = seller_id OR auth.uid() = buyer_id OR public.coris_is_admin()
-  );
-
--- Messages (uniquement expéditeur, destinataire ou admin)
-DROP POLICY IF EXISTS "coris_messages_select_parties" ON public.coris_messages;
-CREATE POLICY "coris_messages_select_parties" ON public.coris_messages
-  FOR SELECT USING (
-    auth.uid() = sender_id OR auth.uid() = recipient_id OR public.coris_is_admin()
-  );
-
-DROP POLICY IF EXISTS "coris_messages_insert_sender" ON public.coris_messages;
-CREATE POLICY "coris_messages_insert_sender" ON public.coris_messages
-  FOR INSERT WITH CHECK (auth.uid() = sender_id);
-
--- Intermédiaires (lecture publique des actifs, gestion admin)
-DROP POLICY IF EXISTS "coris_intermediaries_select" ON public.coris_intermediaries;
-CREATE POLICY "coris_intermediaries_select" ON public.coris_intermediaries
-  FOR SELECT USING (status = 'active' OR public.coris_is_admin());
-
-DROP POLICY IF EXISTS "coris_intermediaries_admin" ON public.coris_intermediaries;
-CREATE POLICY "coris_intermediaries_admin" ON public.coris_intermediaries
-  FOR ALL USING (public.coris_is_admin());
-
--- Litiges & Signalements
-DROP POLICY IF EXISTS "coris_disputes_select" ON public.coris_disputes;
-CREATE POLICY "coris_disputes_select" ON public.coris_disputes
-  FOR SELECT USING (auth.uid() = reporter_id OR public.coris_is_admin());
-
-DROP POLICY IF EXISTS "coris_disputes_insert" ON public.coris_disputes;
-CREATE POLICY "coris_disputes_insert" ON public.coris_disputes
-  FOR INSERT WITH CHECK (auth.uid() = reporter_id);
-
-DROP POLICY IF EXISTS "coris_disputes_admin" ON public.coris_disputes;
-CREATE POLICY "coris_disputes_admin" ON public.coris_disputes
-  FOR UPDATE USING (public.coris_is_admin());
-
--- Paramètres & Journal d'audit
-DROP POLICY IF EXISTS "coris_settings_read" ON public.coris_platform_settings;
-CREATE POLICY "coris_settings_read" ON public.coris_platform_settings
-  FOR SELECT USING (TRUE);
-
-DROP POLICY IF EXISTS "coris_settings_admin" ON public.coris_platform_settings;
-CREATE POLICY "coris_settings_admin" ON public.coris_platform_settings
-  FOR ALL USING (public.coris_is_admin());
-
-DROP POLICY IF EXISTS "coris_audit_admin_read" ON public.coris_audit_logs;
-CREATE POLICY "coris_audit_admin_read" ON public.coris_audit_logs
-  FOR SELECT USING (public.coris_is_admin());
+-- The helper is not exposed as a callable browser function.
+DROP FUNCTION IF EXISTS public.coris_is_admin();
