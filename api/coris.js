@@ -1584,6 +1584,9 @@ export default async function corisHandler(req, res) {
 
   if (method === "POST" && subPath.match(/^\/transactions\/[^/]+\/cancel$/)) {
     const txId = subPath.split("/")[2];
+    if (!isValidUuid(txId)) {
+      return res.status(400).json({ error: "Identifiant de transaction invalide." });
+    }
     const { data: tx } = await supabase
       .from("coris_transactions")
       .select("*")
@@ -1608,7 +1611,7 @@ export default async function corisHandler(req, res) {
         updated_at: new Date().toISOString(),
       })
       .eq("id", txId)
-      .in("status", ["En attente d'acceptation", "Accord confirmé", "Transfert en cours"])
+      .in("status", ["En attente d'acceptation", "Accord confirmé"])
       .is("seller_transfer_proof", null)
       .is("buyer_transfer_proof", null)
       .eq("seller_received_confirmed", false)
