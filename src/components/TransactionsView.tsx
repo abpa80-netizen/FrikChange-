@@ -80,7 +80,7 @@ export default function TransactionsView({
     const payload = isCryptoLeg
       ? {
           txid,
-          network,
+          network: tx.target_asset === "USDC" ? "BEP20" : network,
           amountSent: Number(amountSent || tx.target_amount),
           note,
         }
@@ -447,11 +447,11 @@ export default function TransactionsView({
                                     className="rounded-lg border border-slate-700 bg-[#0B132B] px-3 py-2 text-xs text-white"
                                   />
                                   <select
-                                    value={network}
+                                    value={selectedTx.target_asset === "USDC" ? "BEP20" : network}
                                     onChange={(e) => setNetwork(e.target.value)}
                                     className="rounded-lg border border-slate-700 bg-[#0B132B] px-3 py-2 text-xs text-white"
                                   >
-                                    <option value="TRC20">TRC20</option>
+                                    {selectedTx.target_asset === "USDT" && <option value="TRC20">TRC20</option>}
                                     <option value="BEP20">BEP20</option>
                                   </select>
                                   <p className="text-[11px] text-slate-400">
