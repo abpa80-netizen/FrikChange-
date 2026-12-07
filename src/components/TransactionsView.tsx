@@ -462,7 +462,7 @@ export default function TransactionsView({
                                   </p>
                                   <input
                                     type="number"
-                                    step="any"
+                                    step="0.01"
                                     required
                                     value={amountSent}
                                     onChange={(e) => setAmountSent(e.target.value)}
