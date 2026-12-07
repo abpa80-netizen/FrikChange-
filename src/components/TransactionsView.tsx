@@ -350,25 +350,11 @@ export default function TransactionsView({
                               <p className="font-mono-num break-all">
                                 TXID : {selectedTx.buyer_transfer_proof.txid}
                               </p>
-                              <p>
-                                Réseau : {selectedTx.buyer_transfer_proof.network} · Confirmations :{" "}
-                                {selectedTx.buyer_transfer_proof.confirmations}
-                              </p>
+                              <p>Réseau déclaré : {selectedTx.buyer_transfer_proof.network}</p>
                               <p className="break-all">
-                                Contrat : {selectedTx.buyer_transfer_proof.tokenContract}
+                                Adresse déclarée : {selectedTx.buyer_transfer_proof.recipientAddress}
                               </p>
-                              <p className="break-all">
-                                Adresse : {selectedTx.buyer_transfer_proof.recipientAddress}
-                              </p>
-                              <p>Montant : {selectedTx.buyer_transfer_proof.amountSent}</p>
-                              <p className={selectedTx.buyer_transfer_proof.verification?.status === "verified" ? "text-emerald-300" : "text-amber-300"}>
-                                Vérification CORIS : {selectedTx.buyer_transfer_proof.verification?.status === "verified" ? "Confirmée sur blockchain" : selectedTx.buyer_transfer_proof.verification?.status === "rejected" ? "Refusée" : "En attente"}
-                              </p>
-                              {selectedTx.buyer_transfer_proof.verification?.reason && (
-                                <p className="text-[11px] text-slate-400">
-                                  {selectedTx.buyer_transfer_proof.verification.reason}
-                                </p>
-                              )}
+                              <p>Montant déclaré : {selectedTx.buyer_transfer_proof.amountSent}</p>
                             </>
                           ) : (
                             <>
