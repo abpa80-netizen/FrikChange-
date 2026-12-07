@@ -79,7 +79,6 @@ export default function AdminDashboardView({
     intermediary_amount_threshold: 1000,
     intermediary_min_tx_threshold: 3,
     max_unverified_amount: 300,
-    require_independent_verification_crypto: true,
     commissions_enabled: false,
     commission_rate_percent: 0,
     maintenance_mode: false,
@@ -628,6 +627,15 @@ export default function AdminDashboardView({
                             {i.kyc_verified ? "Vérifié" : "En attente"} · Interventions :{" "}
                             {i.completed_interventions}
                           </p>
+                          <p className={i.custody_authorized ? "text-emerald-300" : "text-amber-300"}>
+                            Habilitation de conservation : {i.custody_authorized ? "Validée par l'administration" : "Non validée — aucune conservation autorisée"}
+                          </p>
+                          {i.custody_authorized && (
+                            <p className="text-slate-400">
+                              Autorité : {i.custody_authorization_issuer} · Pays : {i.custody_authorization_country}
+                              {i.custody_authorization_valid_until ? ` · Valable jusqu'au ${i.custody_authorization_valid_until}` : " · Sans échéance enregistrée"}
+                            </p>
+                          )}
                         </div>
                         <div className="flex flex-wrap gap-1.5">
                           <button
@@ -655,6 +663,48 @@ export default function AdminDashboardView({
                           </button>
                         </div>
                       </div>
+                      {!i.custody_authorized ? (
+                        <details className="rounded-lg border border-amber-500/30 bg-[#070D1D] p-3">
+                          <summary className="cursor-pointer font-semibold text-amber-200">
+                            Vérifier et valider l'habilitation légale
+                          </summary>
+                          <form
+                            className="mt-3 grid gap-2"
+                            onSubmit={(e) => {
+                              e.preventDefault();
+                              const data = new FormData(e.currentTarget);
+                              updateIntermediary(i.id, {
+                                custody_authorized: true,
+                                custody_authorization_country: String(data.get("auth_country") || ""),
+                                custody_authorization_issuer: String(data.get("auth_issuer") || ""),
+                                custody_authorization_reference: String(data.get("auth_reference") || ""),
+                                custody_authorization_valid_until: String(data.get("auth_expiry") || "") || null,
+                              });
+                            }}
+                          >
+                            <input name="auth_country" required defaultValue={i.country} placeholder="Pays de l'habilitation" className="rounded border border-slate-700 bg-[#0B132B] px-2 py-2 text-white" />
+                            <input name="auth_issuer" required placeholder="Autorité ou organisme émetteur" className="rounded border border-slate-700 bg-[#0B132B] px-2 py-2 text-white" />
+                            <input name="auth_reference" required placeholder="Référence du justificatif contrôlé" className="rounded border border-slate-700 bg-[#0B132B] px-2 py-2 text-white" />
+                            <label className="text-slate-400">Date d'expiration (laisser vide si sans échéance)
+                              <input name="auth_expiry" type="date" className="mt-1 block w-full rounded border border-slate-700 bg-[#0B132B] px-2 py-2 text-white" />
+                            </label>
+                            <p className="text-[11px] text-amber-300">
+                              Valider uniquement après contrôle réel du document et du droit de conserver des fonds dans ce pays.
+                            </p>
+                            <button type="submit" className="rounded bg-[#D4AF37] px-3 py-2 font-bold text-[#070D1D]">
+                              Confirmer l'habilitation contrôlée
+                            </button>
+                          </form>
+                        </details>
+                      ) : (
+                        <button
+                          type="button"
+                          onClick={() => updateIntermediary(i.id, { custody_authorized: false })}
+                          className="rounded border border-red-500/40 px-2 py-1 text-red-300"
+                        >
+                          Retirer l'habilitation
+                        </button>
+                      )}
                     </div>
                   ))
                 )}
