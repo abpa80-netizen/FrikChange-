@@ -263,7 +263,13 @@ export default function TransactionsView({
                       : selectedTx.escrow_status === "awaiting_custodian_acceptance"
                       ? "Un dépositaire a été désigné. Sa confirmation de mission est attendue."
                       : selectedTx.escrow_status === "custodian_accepted"
-                      ? "Le dépositaire légalement habilité a accepté la mission. Les modalités et transferts de fonds se déroulent hors de CORIS."
+                      ? "Le dépositaire légalement habilité a accepté la mission. Les dépôts des deux membres doivent maintenant être effectués auprès de lui, hors de CORIS."
+                      : selectedTx.escrow_status === "deposit_declared"
+                      ? "Le dépositaire a enregistré au moins un dépôt. Les deux dépôts doivent être déclarés reçus avant que les membres puissent autoriser la libération."
+                      : selectedTx.escrow_status === "release_requested"
+                      ? "Les deux membres ont autorisé la libération. Le dépositaire doit confirmer l'exécution hors de CORIS."
+                      : selectedTx.escrow_status === "released"
+                      ? "Le dépositaire a déclaré la libération exécutée hors de CORIS. Chaque membre doit vérifier la réception effective avant de confirmer."
                       : "Le statut du séquestre est en cours de traitement."}
                   </p>
                   <div className="grid gap-2 sm:grid-cols-2 text-[11px] text-slate-300">
