@@ -564,24 +564,51 @@ export default function AdminDashboardView({
                         </p>
                       </div>
                       <div className="flex flex-wrap items-center gap-2">
-                        <select
-                          value={tx.intermediary_id || ""}
-                          onChange={(e) =>
-                            updateTransactionAdmin(tx.id, {
-                              intermediary_id: e.target.value || null,
-                            })
-                          }
-                          className="rounded border border-slate-700 bg-[#070D1D] px-2 py-1 text-xs text-white"
-                        >
-                          <option value="">Aucun intermédiaire</option>
-                          {intermediaries
-                            .filter((i) => i.status === "active")
-                            .map((i) => (
-                              <option key={i.id} value={i.id}>
-                                {i.full_name}
-                              </option>
-                            ))}
-                        </select>
+                        {tx.transaction_mode === "escrow" ? (
+                          <select
+                            value={tx.escrow_custodian_id || ""}
+                            onChange={(e) =>
+                              updateTransactionAdmin(tx.id, {
+                                escrow_custodian_id: e.target.value,
+                              })
+                            }
+                            className="rounded border border-amber-500/40 bg-[#070D1D] px-2 py-1 text-xs text-amber-200"
+                          >
+                            <option value="">Choisir un dépositaire habilité</option>
+                            {intermediaries
+                              .filter((i) =>
+                                i.status === "active" &&
+                                i.kyc_verified &&
+                                i.custody_authorized &&
+                                i.country === tx.seller_profile?.country &&
+                                i.country === tx.buyer_profile?.country
+                              )
+                              .map((i) => (
+                                <option key={i.id} value={i.id}>
+                                  {i.full_name} · {i.country}
+                                </option>
+                              ))}
+                          </select>
+                        ) : (
+                          <select
+                            value={tx.intermediary_id || ""}
+                            onChange={(e) =>
+                              updateTransactionAdmin(tx.id, {
+                                intermediary_id: e.target.value || null,
+                              })
+                            }
+                            className="rounded border border-slate-700 bg-[#070D1D] px-2 py-1 text-xs text-white"
+                          >
+                            <option value="">Aucun intermédiaire</option>
+                            {intermediaries
+                              .filter((i) => i.status === "active")
+                              .map((i) => (
+                                <option key={i.id} value={i.id}>
+                                  {i.full_name}
+                                </option>
+                              ))}
+                          </select>
+                        )}
 
                         <select
                           value={tx.status}
