@@ -662,7 +662,7 @@ export default function TransactionsView({
                           <div className="flex flex-wrap gap-2">
                             <button
                               type="button"
-                              disabled={busy || !verifiedDirectly}
+                              disabled={busy || !verifiedDirectly || (selectedTx.transaction_mode === "escrow" && selectedTx.escrow_status !== "released")}
                               onClick={() =>
                                 runAction(
                                   `/transactions/${selectedTx.id}/confirm-receipt`,
@@ -673,7 +673,7 @@ export default function TransactionsView({
                               className="inline-flex items-center gap-2 rounded-lg bg-emerald-500 px-4 py-2 text-xs font-bold text-slate-950 hover:bg-emerald-400 disabled:opacity-40 cursor-pointer"
                             >
                               <CheckCircle2 className="h-4 w-4" />
-                              Confirmer la réception effective
+                              {selectedTx.transaction_mode === "escrow" && selectedTx.escrow_status !== "released" ? "En attente de libération du séquestre" : "Confirmer la réception effective"}
                             </button>
 
                             <button
