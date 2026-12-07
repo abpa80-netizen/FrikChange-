@@ -33,6 +33,7 @@ export default function MarketplaceView({
   const [selectedOffer, setSelectedOffer] = useState<CorisOffer | null>(null);
   const [receivingTarget, setReceivingTarget] = useState("");
   const [receivingNote, setReceivingNote] = useState("");
+  const [requestIntermediary, setRequestIntermediary] = useState(false);
   const [submitting, setSubmitting] = useState(false);
 
   const filtered = offers.filter((o) => {
@@ -58,11 +59,13 @@ export default function MarketplaceView({
           offer_id: selectedOffer.id,
           buyer_receiving_target: receivingTarget,
           buyer_receiving_note: receivingNote,
+          request_intermediary: requestIntermediary,
         }),
       });
       setSelectedOffer(null);
       setReceivingTarget("");
       setReceivingNote("");
+      setRequestIntermediary(false);
       onNotify(
         "Demande d'échange créée. La transaction attend la confirmation mutuelle des conditions.",
         "success"
@@ -336,6 +339,23 @@ export default function MarketplaceView({
                   placeholder="Précisez votre disponibilité ou canal de transfert..."
                   className="w-full rounded-lg border border-slate-700 bg-[#070D1D] px-3 py-2 text-sm text-white placeholder-slate-500 focus:border-[#D4AF37] focus:outline-none"
                 />
+              </div>
+
+              <div className="rounded-lg border border-slate-700 bg-[#070D1D] p-3">
+                <label className="flex cursor-pointer items-start gap-2 text-xs text-slate-200">
+                  <input
+                    type="checkbox"
+                    checked={requestIntermediary}
+                    onChange={(e) => setRequestIntermediary(e.target.checked)}
+                    className="mt-0.5 accent-[#D4AF37]"
+                  />
+                  <span>
+                    <strong className="text-white">Demander l'accompagnement d'un représentant CORIS (facultatif)</strong>
+                    <span className="mt-1 block text-slate-400">
+                      Recommandé pour les montants importants ou les profils récents. Le représentant facilite les échanges et les litiges, mais ne reçoit et ne conserve jamais les fonds. Sa disponibilité doit être confirmée.
+                    </span>
+                  </span>
+                </label>
               </div>
 
               <div className="flex items-center justify-end gap-2 pt-2">
