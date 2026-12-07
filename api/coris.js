@@ -1515,6 +1515,15 @@ export default async function corisHandler(req, res) {
             "Pour un transfert crypto, renseignez le TXID, le réseau et le montant convenu.",
         });
       }
+      const normalizedNetwork = String(network || "").trim().toUpperCase();
+      const allowedNetworks = String(tx.target_asset || "").toUpperCase() === "USDC"
+        ? ["BEP20"]
+        : ["TRC20", "BEP20"];
+      if (!allowedNetworks.includes(normalizedNetwork)) {
+        return res.status(400).json({
+          error: "Réseau non autorisé pour cet actif. USDT : TRC20 ou BEP20 ; USDC : BEP20.",
+        });
+      }
       const expectedRecipient = String(
         tx.seller_receiving_details?.receiving_target || ""
       ).trim();
@@ -1535,7 +1544,7 @@ export default async function corisHandler(req, res) {
       proofRecord = {
         kind: "crypto",
         txid: String(txid).trim(),
-        network: String(network).trim().toUpperCase(),
+        network: normalizedNetwork,
         recipientAddress: expectedRecipient,
         amountSent: Number(amountSent),
         note: String(note || "").trim(),
