@@ -48,6 +48,14 @@ BEGIN
     RAISE EXCEPTION 'CORIS_INVALID_TRANSACTION_STATUS';
   END IF;
 
+  IF v_tx.transaction_mode = 'escrow'
+     AND (
+       v_tx.escrow_status <> 'released'
+       OR NOT v_tx.escrow_released_by_custodian
+     ) THEN
+    RAISE EXCEPTION 'CORIS_ESCROW_NOT_RELEASED';
+  END IF;
+
   IF (v_is_seller AND v_tx.seller_received_confirmed)
      OR (NOT v_is_seller AND v_tx.buyer_received_confirmed) THEN
     RAISE EXCEPTION 'CORIS_RECEIPT_ALREADY_CONFIRMED';
