@@ -1297,6 +1297,13 @@ export default async function corisHandler(req, res) {
       ? Boolean(tx.buyer_confirmed_terms)
       : Boolean(tx.seller_confirmed_terms);
 
+    const { acceptEscrow } = req.body || {};
+    if (isSeller && tx.transaction_mode === "escrow" && acceptEscrow !== true) {
+      return res.status(400).json({
+        error: "Confirmez explicitement votre accord pour le séquestre externe avant de valider les conditions.",
+      });
+    }
+
     const updateFields = {
       [sideField]: true,
       updated_at: new Date().toISOString(),
