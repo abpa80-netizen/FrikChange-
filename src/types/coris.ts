@@ -145,6 +145,11 @@ export interface CorisTransaction {
   escrow_requested_by_seller: boolean;
   escrow_custodian_id?: string | null;
   escrow_custodian_accepted: boolean;
+  escrow_seller_deposit_confirmed: boolean;
+  escrow_buyer_deposit_confirmed: boolean;
+  escrow_seller_release_approved: boolean;
+  escrow_buyer_release_approved: boolean;
+  escrow_released_by_custodian: boolean;
   intermediary_acknowledged_side?: "seller" | "buyer" | null;
   exchange_category: ExchangeCategory;
   source_startup_id: string;
