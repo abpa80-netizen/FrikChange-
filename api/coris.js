@@ -24,7 +24,6 @@ const DEFAULT_SETTINGS = {
   intermediary_amount_threshold: 1000,
   intermediary_min_tx_threshold: 3,
   max_unverified_amount: 300,
-  require_independent_verification_crypto: true,
   commissions_enabled: false,
   commission_rate_percent: 0,
   maintenance_mode: false,
@@ -445,9 +444,6 @@ export default async function corisHandler(req, res) {
         intermediary_amount_threshold: Number(settings.intermediary_amount_threshold),
         intermediary_min_tx_threshold: Number(settings.intermediary_min_tx_threshold),
         max_unverified_amount: Number(settings.max_unverified_amount),
-        require_independent_verification_crypto: Boolean(
-          settings.require_independent_verification_crypto
-        ),
         commissions_enabled: Boolean(settings.commissions_enabled),
         commission_rate_percent: Number(settings.commission_rate_percent || 0),
         maintenance_mode: Boolean(settings.maintenance_mode),
@@ -1052,8 +1048,7 @@ export default async function corisHandler(req, res) {
           .from("coris_intermediaries")
           .select(PUBLIC_INTERMEDIARY_COLUMNS)
           .eq("status", "active")
-          .eq("kyc_verified", true)
-          .limit(1),
+          .eq("kyc_verified", true),
         getPlatformSettings(supabase),
       ]);
 
@@ -1095,7 +1090,8 @@ export default async function corisHandler(req, res) {
       const intermediaryRequired = intermediaryRequested && !escrowRequested;
       const intermediaryReason = [
         ...recommendationReasons,
-        ...(intermediaryRequested ? ["Accompagnement demandé par les membres"] : []),
+        ...(intermediaryRequested && !escrowRequested ? ["Accompagnement demandé par les membres"] : []),
+        ...(escrowRequested ? ["Séquestre externe demandé par l'acheteur"] : []),
         ...(intermediaryRequested && !sameCountry
           ? ["Aucun représentant affectable : les participants ne sont pas dans le même pays"]
           : []),
