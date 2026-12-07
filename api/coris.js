@@ -2392,8 +2392,8 @@ export default async function corisHandler(req, res) {
 
     let proofRecord;
     if (isCryptoLeg) {
-      const { txid, network, recipientAddress, amountSent, note } = body;
-      if (!txid || !network || !recipientAddress || !amountSent) {
+      const { txid, network, amountSent, note } = body;
+      if (!txid || !network || !amountSent) {
         return res.status(400).json({
           error:
             "Pour un transfert crypto, renseignez le TXID, le réseau, l'adresse destinataire et le montant.",
@@ -2402,9 +2402,9 @@ export default async function corisHandler(req, res) {
       const expectedRecipient = String(
         tx.seller_receiving_details?.receiving_target || ""
       ).trim();
-      if (!expectedRecipient || String(recipientAddress).trim() !== expectedRecipient) {
-        return res.status(400).json({
-          error: "L'adresse destinataire doit correspondre exactement à l'adresse communiquée dans l'accord P2P.",
+      if (!expectedRecipient) {
+        return res.status(409).json({
+          error: "L'adresse de réception du vendeur n'est pas enregistrée dans l'accord P2P.",
         });
       }
       if (
