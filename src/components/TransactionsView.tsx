@@ -247,6 +247,46 @@ export default function TransactionsView({
                 </div>
               )}
 
+              {selectedTx.transaction_mode === "escrow" && (
+                <div className="rounded-lg border border-amber-500/30 bg-amber-950/20 p-4 text-xs space-y-2">
+                  <p className="font-semibold text-amber-200">
+                    <Shield className="mr-1 inline h-4 w-4" />
+                    Séquestre externe facultatif
+                  </p>
+                  <p className="text-slate-200">
+                    {selectedTx.escrow_status === "awaiting_seller_consent"
+                      ? "En attente de l'acceptation du séquestre par le vendeur."
+                      : selectedTx.escrow_status === "awaiting_authorized_custodian"
+                      ? "Les deux membres ont accepté le principe. L'administration doit désigner un dépositaire légalement habilité dans le même pays."
+                      : selectedTx.escrow_status === "awaiting_custodian_acceptance"
+                      ? "Un dépositaire a été désigné. Sa confirmation de mission est attendue."
+                      : selectedTx.escrow_status === "custodian_accepted"
+                      ? "Le dépositaire légalement habilité a accepté la mission. Les modalités et transferts de fonds se déroulent hors de CORIS."
+                      : "Le statut du séquestre est en cours de traitement."}
+                  </p>
+                  <p className="text-[11px] text-slate-400">
+                    CORIS ne reçoit, ne conserve, ne bloque et ne libère aucun fonds. Le statut affiché est un suivi déclaratif.
+                  </p>
+                  {selectedTx.escrow_status === "awaiting_custodian_acceptance" &&
+                    selectedTx.intermediary?.user_id === user.id && (
+                      <button
+                        type="button"
+                        disabled={busy || !selectedTx.intermediary.custody_authorized}
+                        onClick={() =>
+                          runAction(
+                            `/transactions/${selectedTx.id}/accept-escrow-custody`,
+                            {},
+                            "Mission de séquestre acceptée. Les fonds restent gérés hors de CORIS."
+                          )
+                        }
+                        className="rounded-lg bg-[#D4AF37] px-3 py-2 font-bold text-[#070D1D] disabled:opacity-40"
+                      >
+                        Accepter la mission de dépositaire
+                      </button>
+                    )}
+                </div>
+              )}
+
               {/* Étape 1 : Confirmation mutuelle de l'accord */}
               {!selectedTx.private_space_unlocked ? (
                 <div className="rounded-lg border border-slate-800 bg-[#070D1D] p-5 space-y-3">
@@ -379,7 +419,7 @@ export default function TransactionsView({
                       {selectedTx.status === "Accord confirmé" && (
                         <button
                           type="button"
-                          disabled={busy}
+                          disabled={busy || (selectedTx.transaction_mode === "escrow" && selectedTx.escrow_status !== "custodian_accepted")}
                           onClick={() =>
                             runAction(
                               `/transactions/${selectedTx.id}/start-transfer`,
@@ -387,10 +427,12 @@ export default function TransactionsView({
                               "Transfert démarré."
                             )
                           }
-                          className="inline-flex items-center gap-2 rounded-lg border border-[#D4AF37]/50 bg-[#D4AF37]/10 px-4 py-2 text-xs font-bold text-[#FDE68A] hover:bg-[#D4AF37]/20 cursor-pointer"
+                          className="inline-flex items-center gap-2 rounded-lg border border-[#D4AF37]/50 bg-[#D4AF37]/10 px-4 py-2 text-xs font-bold text-[#FDE68A] hover:bg-[#D4AF37]/20 disabled:opacity-40 cursor-pointer"
                         >
                           <ExternalLink className="h-3.5 w-3.5" />
-                          Marquer le transfert comme démarré dans l&apos;application officielle
+                          {selectedTx.transaction_mode === "escrow" && selectedTx.escrow_status !== "custodian_accepted"
+                            ? "En attente du dépositaire habilité"
+                            : "Marquer le transfert comme démarré hors de CORIS"}
                         </button>
                       )}
 
