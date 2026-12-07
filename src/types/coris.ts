@@ -116,6 +116,11 @@ export interface CorisIntermediary {
   specialty: string;
   kyc_verified: boolean;
   custody_authorized?: boolean;
+  custody_authorization_country?: string;
+  custody_authorization_issuer?: string;
+  custody_authorization_reference?: string;
+  custody_authorization_valid_until?: string | null;
+  custody_authorization_verified_at?: string | null;
   status: "pending" | "active" | "suspended";
   max_recommended_amount: number;
   completed_interventions: number;
