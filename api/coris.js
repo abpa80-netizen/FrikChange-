@@ -348,6 +348,11 @@ function redactTransactionForViewer(
     escrow_requested_by_seller: Boolean(tx.escrow_requested_by_seller),
     escrow_custodian_id: tx.escrow_custodian_id || null,
     escrow_custodian_accepted: Boolean(tx.escrow_custodian_accepted),
+    escrow_seller_deposit_confirmed: Boolean(tx.escrow_seller_deposit_confirmed),
+    escrow_buyer_deposit_confirmed: Boolean(tx.escrow_buyer_deposit_confirmed),
+    escrow_seller_release_approved: Boolean(tx.escrow_seller_release_approved),
+    escrow_buyer_release_approved: Boolean(tx.escrow_buyer_release_approved),
+    escrow_released_by_custodian: Boolean(tx.escrow_released_by_custodian),
     intermediary_acknowledged_side: tx.intermediary_acknowledged_side || null,
     exchange_category: tx.exchange_category,
     source_startup_id: tx.source_startup_id,
@@ -1198,6 +1203,112 @@ export default async function corisHandler(req, res) {
         .eq("status", "matched");
       return res.status(500).json({ error: err?.message || "Erreur serveur." });
     }
+  }
+
+  if (method === "POST" && subPath.match(/^\/transactions\/[^/]+\/escrow-action$/)) {
+    const txId = subPath.split("/")[2];
+    if (!isValidUuid(txId)) {
+      return res.status(400).json({ error: "Identifiant de transaction invalide." });
+    }
+    const { action } = req.body || {};
+    const { data: tx } = await supabase
+      .from("coris_transactions")
+      .select("*")
+      .eq("id", txId)
+      .maybeSingle();
+    if (!tx || tx.transaction_mode !== "escrow") {
+      return res.status(404).json({ error: "Transaction avec séquestre introuvable." });
+    }
+    if (tx.status === "Litige ouvert" || tx.status === "Annulée") {
+      return res.status(409).json({ error: "Le séquestre est suspendu en raison du statut de la transaction." });
+    }
+    const { data: custodian } = tx.escrow_custodian_id
+      ? await supabase
+          .from("coris_intermediaries")
+          .select("id, user_id, country, status, kyc_verified, custody_authorized, custody_authorization_country, custody_authorization_valid_until, custody_authorization_verified_by")
+          .eq("id", tx.escrow_custodian_id)
+          .maybeSingle()
+      : { data: null };
+    const { data: parties } = await supabase
+      .from("coris_profiles")
+      .select("id, country")
+      .in("id", [tx.seller_id, tx.buyer_id]);
+    const sameCountry = parties?.length === 2 && parties[0].country === parties[1].country && parties[0].country === custodian?.country;
+    const authorizationCurrent = !custodian?.custody_authorization_valid_until ||
+      custodian.custody_authorization_valid_until >= new Date().toISOString().slice(0, 10);
+    const custodianValid = Boolean(
+      custodian &&
+      custodian.user_id === currentUser.id &&
+      custodian.status === "active" &&
+      custodian.kyc_verified &&
+      custodian.custody_authorized &&
+      custodian.custody_authorization_verified_by &&
+      custodian.custody_authorization_country === custodian.country &&
+      authorizationCurrent &&
+      sameCountry &&
+      tx.escrow_custodian_accepted
+    );
+    const updates = { updated_at: new Date().toISOString() };
+
+    if (action === "confirm_seller_deposit" || action === "confirm_buyer_deposit") {
+      if (!custodianValid || !["Transfert en cours", "Preuve déposée", "Réception confirmée"].includes(tx.status)) {
+        return res.status(403).json({ error: "Seul le dépositaire habilité affecté peut déclarer les dépôts, pendant une transaction active." });
+      }
+      if (action === "confirm_seller_deposit") {
+        if (!tx.seller_transfer_proof) {
+          return res.status(409).json({ error: "La preuve de dépôt du vendeur doit d'abord être enregistrée." });
+        }
+        updates.escrow_seller_deposit_confirmed = true;
+      } else {
+        if (!tx.buyer_transfer_proof) {
+          return res.status(409).json({ error: "La preuve de dépôt de l'acheteur doit d'abord être enregistrée." });
+        }
+        updates.escrow_buyer_deposit_confirmed = true;
+      }
+      updates.escrow_status = "deposit_declared";
+    } else if (action === "approve_release") {
+      if (currentUser.id !== tx.seller_id && currentUser.id !== tx.buyer_id) {
+        return res.status(403).json({ error: "Seuls les deux membres de la transaction peuvent autoriser la libération." });
+      }
+      if (!tx.escrow_seller_deposit_confirmed || !tx.escrow_buyer_deposit_confirmed) {
+        return res.status(409).json({ error: "Les dépôts des deux membres doivent être déclarés reçus par le dépositaire avant l'autorisation de libération." });
+      }
+      if (currentUser.id === tx.seller_id) updates.escrow_seller_release_approved = true;
+      if (currentUser.id === tx.buyer_id) updates.escrow_buyer_release_approved = true;
+      const otherApproved = currentUser.id === tx.seller_id
+        ? Boolean(tx.escrow_buyer_release_approved)
+        : Boolean(tx.escrow_seller_release_approved);
+      updates.escrow_status = otherApproved ? "release_requested" : "deposit_declared";
+    } else if (action === "confirm_release") {
+      if (!custodianValid || !tx.escrow_seller_deposit_confirmed || !tx.escrow_buyer_deposit_confirmed ||
+          !tx.escrow_seller_release_approved || !tx.escrow_buyer_release_approved ||
+          tx.escrow_status !== "release_requested") {
+        return res.status(403).json({ error: "La libération exige les deux dépôts déclarés reçus, l'accord des deux membres et la confirmation du dépositaire habilité." });
+      }
+      updates.escrow_released_by_custodian = true;
+      updates.escrow_status = "released";
+    } else {
+      return res.status(400).json({ error: "Action de séquestre invalide." });
+    }
+
+    const { data: updatedTx, error } = await supabase
+      .from("coris_transactions")
+      .update(updates)
+      .eq("id", txId)
+      .eq("escrow_status", tx.escrow_status)
+      .select("*")
+      .maybeSingle();
+    if (error) return res.status(500).json({ error: error.message });
+    if (!updatedTx) return res.status(409).json({ error: "Le dossier de séquestre a été modifié simultanément. Rechargez la transaction." });
+    await appendAuditLog(supabase, {
+      actorId: currentUser.id,
+      actorEmail: currentUser.email,
+      action: "UPDATE_EXTERNAL_ESCROW",
+      targetTable: "coris_transactions",
+      targetId: txId,
+      metadata: { escrow_action: action },
+    });
+    return res.status(200).json({ transaction: await hydrateTransaction(supabase, updatedTx, currentUser) });
   }
 
   if (method === "POST" && subPath.match(/^\/transactions\/[^/]+\/accept-escrow-custody$/)) {
