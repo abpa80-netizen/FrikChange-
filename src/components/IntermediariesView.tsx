@@ -24,7 +24,7 @@ export default function IntermediariesView({
         </h1>
         <p className="mt-1 text-xs text-slate-400">
           Annuaire des médiateurs identifiés et validés par l&apos;administration CORIS REACTOR
-          pour accompagner les transactions dépassant certains seuils de sécurité.
+          pour accompagner, sur demande facultative, les membres qui souhaitent un niveau supplémentaire de coordination.
         </p>
       </div>
 
@@ -33,36 +33,33 @@ export default function IntermediariesView({
         <div className="rounded-xl border border-slate-800/80 bg-[#0B132B] p-5">
           <h2 className="flex items-center gap-2 text-sm font-bold text-white">
             <Shield className="h-4 w-4 text-[#D4AF37]" />
-            Seuils de déclenchement configurés
+            Critères de recommandation
           </h2>
           <ul className="mt-3 space-y-2 text-xs text-slate-300">
             <li>
-              • Montant d&apos;échange supérieur ou égal à{" "}
+              • Accompagnement recommandé à partir de{" "}
               <span className="font-mono-num font-bold text-[#D4AF37]">
                 {thresholds.amount_threshold} $
               </span>
             </li>
             <li>
-              • Membre disposant de moins de{" "}
+              • Accompagnement également recommandé si le membre dispose de moins de{" "}
               <span className="font-mono-num font-bold text-[#D4AF37]">
                 {thresholds.min_tx_threshold}
               </span>{" "}
               transactions vérifiées
             </li>
-            <li>• Niveau de risque ou historique de litige nécessitant une supervision</li>
+            <li>• Signaux de risque ou historique de litige : proposer un accompagnement humain</li>
           </ul>
         </div>
 
         <div className="rounded-xl border border-amber-500/30 bg-amber-950/15 p-5">
           <h2 className="flex items-center gap-2 text-sm font-bold text-amber-300">
             <AlertTriangle className="h-4 w-4" />
-            Garde-fou strict d&apos;indépendance
+            Rôle et limites du représentant
           </h2>
           <p className="mt-2 text-xs leading-relaxed text-slate-300">
-            Un intermédiaire reconnu assiste la coordination et peut constater un côté
-            d&apos;une opération, mais <strong>ne peut jamais valider unilatéralement les deux
-            côtés d&apos;une transaction</strong>. La confirmation directe du bénéficiaire final
-            reste obligatoire.
+            Un représentant reconnu facilite la communication et aide à traiter les signalements. Il <strong>ne reçoit, ne conserve et ne transfère jamais les fonds</strong>. Les membres effectuent leurs transferts directement entre eux et chacun confirme lui-même la réception sur son compte ou portefeuille officiel. L'accompagnement est facultatif.
           </p>
         </div>
       </section>
