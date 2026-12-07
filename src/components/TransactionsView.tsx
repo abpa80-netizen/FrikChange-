@@ -46,9 +46,7 @@ export default function TransactionsView({
   // Formulaire de preuve Crypto
   const [txid, setTxid] = useState("");
   const [network, setNetwork] = useState("TRC20");
-  const [tokenContract, setTokenContract] = useState("");
   const [recipientAddress, setRecipientAddress] = useState("");
-  const [confirmations, setConfirmations] = useState("1");
 
   // Formulaire de preuve Start-up interne / Fiat
   const [reference, setReference] = useState("");
@@ -84,10 +82,8 @@ export default function TransactionsView({
       ? {
           txid,
           network,
-          tokenContract,
           recipientAddress,
           amountSent: Number(amountSent || tx.target_amount),
-          confirmations: Number(confirmations || 0),
           note,
         }
       : {
@@ -100,7 +96,7 @@ export default function TransactionsView({
     await runAction(
       `/transactions/${tx.id}/submit-proof`,
       payload,
-      "Preuve déclarée enregistrée. En attente de vérification directe par le bénéficiaire."
+      "Preuve enregistrée. CORIS vérifie automatiquement les transferts crypto pris en charge ; pour les crédits internes, le bénéficiaire doit vérifier son compte officiel."
     );
     setTxid("");
     setReference("");
@@ -451,17 +447,10 @@ export default function TransactionsView({
                                   >
                                     <option value="TRC20">TRC20</option>
                                     <option value="BEP20">BEP20</option>
-                                    <option value="ERC20">ERC20</option>
-                                    <option value="POLYGON">Polygon</option>
-                                    <option value="SOL">Solana</option>
                                   </select>
-                                  <input
-                                    type="text"
-                                    value={tokenContract}
-                                    onChange={(e) => setTokenContract(e.target.value)}
-                                    placeholder="Contrat du token (ex: TR7NHqje...)"
-                                    className="rounded-lg border border-slate-700 bg-[#0B132B] px-3 py-2 text-xs text-white"
-                                  />
+                                  <p className="text-[11px] text-slate-400">
+                                    CORIS reconnaît automatiquement les contrats autorisés. USDT est accepté sur TRC20 et BEP20 ; USDC uniquement sur BEP20 (version Binance-Peg).
+                                  </p>
                                   <input
                                     type="text"
                                     required
@@ -477,14 +466,6 @@ export default function TransactionsView({
                                     value={amountSent}
                                     onChange={(e) => setAmountSent(e.target.value)}
                                     placeholder={`Montant envoyé (${selectedTx.target_amount})`}
-                                    className="rounded-lg border border-slate-700 bg-[#0B132B] px-3 py-2 text-xs text-white"
-                                  />
-                                  <input
-                                    type="number"
-                                    min="0"
-                                    value={confirmations}
-                                    onChange={(e) => setConfirmations(e.target.value)}
-                                    placeholder="Confirmations blockchain constatées"
                                     className="rounded-lg border border-slate-700 bg-[#0B132B] px-3 py-2 text-xs text-white"
                                   />
                                 </div>
