@@ -39,7 +39,7 @@ BEGIN
     FROM public.coris_intermediaries
     WHERE id = v_tx.escrow_custodian_id;
 
-    v_is_custodian :=
+    v_is_custodian := COALESCE((
       v_inter.user_id = p_user_id
       AND v_inter.status = 'active'
       AND v_inter.kyc_verified
@@ -50,7 +50,8 @@ BEGIN
            OR v_inter.custody_authorization_valid_until >= CURRENT_DATE)
       AND v_seller_country = v_buyer_country
       AND v_seller_country = v_inter.country
-      AND v_tx.escrow_custodian_accepted;
+      AND v_tx.escrow_custodian_accepted
+    ), FALSE);
   END IF;
 
   IF p_action = 'confirm_seller_deposit' THEN
