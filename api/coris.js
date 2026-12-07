@@ -1200,6 +1200,71 @@ export default async function corisHandler(req, res) {
     }
   }
 
+  if (method === "POST" && subPath.match(/^\/transactions\/[^/]+\/accept-escrow-custody$/)) {
+    const txId = subPath.split("/")[2];
+    if (!isValidUuid(txId)) {
+      return res.status(400).json({ error: "Identifiant de transaction invalide." });
+    }
+    const { data: tx } = await supabase
+      .from("coris_transactions")
+      .select("*")
+      .eq("id", txId)
+      .maybeSingle();
+    if (!tx || tx.transaction_mode !== "escrow" || tx.escrow_status !== "awaiting_custodian_acceptance") {
+      return res.status(409).json({ error: "Aucune mission de séquestre en attente pour ce représentant." });
+    }
+    if (!tx.escrow_custodian_id) {
+      return res.status(409).json({ error: "Aucun dépositaire n'a été affecté à cette transaction." });
+    }
+    const { data: custodian } = await supabase
+      .from("coris_intermediaries")
+      .select("id, user_id, country, status, kyc_verified, custody_authorized, custody_authorization_country, custody_authorization_valid_until, custody_authorization_verified_by")
+      .eq("id", tx.escrow_custodian_id)
+      .maybeSingle();
+    const { data: parties } = await supabase
+      .from("coris_profiles")
+      .select("id, country")
+      .in("id", [tx.seller_id, tx.buyer_id]);
+    const sameCountry = parties?.length === 2 && parties[0].country === parties[1].country && parties[0].country === custodian?.country;
+    const authorizationCurrent = !custodian?.custody_authorization_valid_until ||
+      custodian.custody_authorization_valid_until >= new Date().toISOString().slice(0, 10);
+    if (
+      !custodian ||
+      custodian.user_id !== currentUser.id ||
+      custodian.status !== "active" ||
+      !custodian.kyc_verified ||
+      !custodian.custody_authorized ||
+      !custodian.custody_authorization_verified_by ||
+      custodian.custody_authorization_country !== custodian.country ||
+      !authorizationCurrent ||
+      !sameCountry
+    ) {
+      return res.status(403).json({ error: "Votre habilitation de conservation n'est pas validée, n'est plus valable ou ne correspond pas au pays des deux membres." });
+    }
+    const { data: updatedTx, error } = await supabase
+      .from("coris_transactions")
+      .update({
+        escrow_custodian_accepted: true,
+        escrow_status: "custodian_accepted",
+        updated_at: new Date().toISOString(),
+      })
+      .eq("id", txId)
+      .eq("escrow_status", "awaiting_custodian_acceptance")
+      .select("*")
+      .maybeSingle();
+    if (error) return res.status(500).json({ error: error.message });
+    if (!updatedTx) return res.status(409).json({ error: "La mission a déjà été modifiée." });
+    await appendAuditLog(supabase, {
+      actorId: currentUser.id,
+      actorEmail: currentUser.email,
+      action: "ACCEPT_EXTERNAL_ESCROW_CUSTODY",
+      targetTable: "coris_transactions",
+      targetId: txId,
+      metadata: { custodian_id: custodian.id },
+    });
+    return res.status(200).json({ transaction: await hydrateTransaction(supabase, updatedTx, currentUser) });
+  }
+
   if (method === "POST" && subPath.match(/^\/transactions\/[^/]+\/confirm-terms$/)) {
     const txId = subPath.split("/")[2];
     if (!isValidUuid(txId)) {
@@ -2212,7 +2277,7 @@ export default async function corisHandler(req, res) {
 
     if (method === "PATCH" && subPath.match(/^\/admin\/transactions\/[^/]+$/)) {
       const txId = subPath.split("/")[3];
-      const { status, intermediary_id } = req.body || {};
+      const { status, intermediary_id, escrow_custodian_id } = req.body || {};
 
       const { data: currentTx } = await supabase
         .from("coris_transactions")
@@ -2226,6 +2291,43 @@ export default async function corisHandler(req, res) {
       const updates = { updated_at: new Date().toISOString() };
       if (intermediary_id !== undefined) {
         updates.intermediary_id = intermediary_id || null;
+      }
+      if (escrow_custodian_id !== undefined) {
+        if (
+          currentTx.transaction_mode !== "escrow" ||
+          !currentTx.escrow_requested_by_buyer ||
+          !currentTx.escrow_requested_by_seller
+        ) {
+          return res.status(409).json({ error: "Le séquestre doit être demandé par l'acheteur et accepté par le vendeur avant l'affectation d'un dépositaire." });
+        }
+        const { data: custodian } = await supabase
+          .from("coris_intermediaries")
+          .select("id, country, status, kyc_verified, custody_authorized, custody_authorization_country, custody_authorization_valid_until, custody_authorization_verified_by")
+          .eq("id", String(escrow_custodian_id || ""))
+          .maybeSingle();
+        const { data: parties } = await supabase
+          .from("coris_profiles")
+          .select("id, country")
+          .in("id", [currentTx.seller_id, currentTx.buyer_id]);
+        const sameCountry = parties?.length === 2 && parties[0].country === parties[1].country && parties[0].country === custodian?.country;
+        const authorizationCurrent = !custodian?.custody_authorization_valid_until ||
+          custodian.custody_authorization_valid_until >= new Date().toISOString().slice(0, 10);
+        if (
+          !custodian ||
+          custodian.status !== "active" ||
+          !custodian.kyc_verified ||
+          !custodian.custody_authorized ||
+          !custodian.custody_authorization_verified_by ||
+          custodian.custody_authorization_country !== custodian.country ||
+          !authorizationCurrent ||
+          !sameCountry
+        ) {
+          return res.status(400).json({ error: "Dépositaire refusé : habilitation légale validée, identité vérifiée, validité et pays des deux membres requis." });
+        }
+        updates.escrow_custodian_id = custodian.id;
+        updates.intermediary_id = custodian.id;
+        updates.escrow_custodian_accepted = false;
+        updates.escrow_status = "awaiting_custodian_acceptance";
       }
       if (status && TRANSACTION_STATUSES.includes(status)) {
         if (status === "Terminée") {
@@ -2352,7 +2454,17 @@ export default async function corisHandler(req, res) {
 
     if (method === "PATCH" && subPath.match(/^\/admin\/intermediaries\/[^/]+$/)) {
       const interId = subPath.split("/")[3];
-      const { status, kyc_verified, max_recommended_amount, notes } = req.body || {};
+      const {
+        status,
+        kyc_verified,
+        max_recommended_amount,
+        notes,
+        custody_authorized,
+        custody_authorization_country,
+        custody_authorization_issuer,
+        custody_authorization_reference,
+        custody_authorization_valid_until,
+      } = req.body || {};
       const updates = { updated_at: new Date().toISOString() };
       if (status && ["pending", "active", "suspended"].includes(status)) {
         updates.status = status;
@@ -2362,6 +2474,41 @@ export default async function corisHandler(req, res) {
         updates.max_recommended_amount = max_recommended_amount;
       }
       if (notes !== undefined) updates.notes = String(notes);
+      if (typeof custody_authorized === "boolean") {
+        if (custody_authorized) {
+          const authCountry = String(custody_authorization_country || "").trim();
+          const authIssuer = String(custody_authorization_issuer || "").trim();
+          const authReference = String(custody_authorization_reference || "").trim();
+          const expiry = custody_authorization_valid_until
+            ? String(custody_authorization_valid_until).trim()
+            : null;
+          if (!authCountry || !authIssuer || !authReference || !/^\d{4}-\d{2}-\d{2}$/.test(expiry || "9999-12-31")) {
+            return res.status(400).json({ error: "Pour valider l'habilitation, renseignez le pays, l'autorité émettrice, la référence du justificatif et une date d'expiration valide ou laissez-la vide si l'autorisation est sans échéance." });
+          }
+          const { data: currentInter } = await supabase
+            .from("coris_intermediaries")
+            .select("country")
+            .eq("id", interId)
+            .maybeSingle();
+          if (!currentInter || authCountry !== currentInter.country) {
+            return res.status(400).json({ error: "Le pays de l'habilitation doit correspondre au pays du représentant." });
+          }
+          if (expiry && expiry < new Date().toISOString().slice(0, 10)) {
+            return res.status(400).json({ error: "L'habilitation est déjà expirée." });
+          }
+          updates.custody_authorized = true;
+          updates.custody_authorization_country = authCountry;
+          updates.custody_authorization_issuer = authIssuer;
+          updates.custody_authorization_reference = authReference;
+          updates.custody_authorization_valid_until = expiry;
+          updates.custody_authorization_verified_by = currentUser.id;
+          updates.custody_authorization_verified_at = new Date().toISOString();
+        } else {
+          updates.custody_authorized = false;
+          updates.custody_authorization_verified_by = null;
+          updates.custody_authorization_verified_at = null;
+        }
+      }
 
       const { data: updated, error } = await supabase
         .from("coris_intermediaries")
