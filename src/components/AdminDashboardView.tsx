@@ -562,6 +562,11 @@ export default function AdminDashboardView({
                           Cédant : {tx.seller_profile?.full_name} · Contrepartie :{" "}
                           {tx.buyer_profile?.full_name}
                         </p>
+                        {tx.transaction_mode === "escrow" && (
+                          <p className="text-amber-300">
+                            Séquestre externe · {tx.escrow_status} · Dépositaire : {tx.escrow_custodian_id ? "Affecté" : "À désigner"}
+                          </p>
+                        )}
                       </div>
                       <div className="flex flex-wrap items-center gap-2">
                         {tx.transaction_mode === "escrow" ? (
@@ -581,7 +586,8 @@ export default function AdminDashboardView({
                                 i.kyc_verified &&
                                 i.custody_authorized &&
                                 i.country === tx.seller_profile?.country &&
-                                i.country === tx.buyer_profile?.country
+                                i.country === tx.buyer_profile?.country &&
+                                (!i.custody_authorization_valid_until || i.custody_authorization_valid_until >= new Date().toISOString().slice(0, 10))
                               )
                               .map((i) => (
                                 <option key={i.id} value={i.id}>
