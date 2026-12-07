@@ -830,11 +830,14 @@ export default function AdminDashboardView({
               className="max-w-xl space-y-4 rounded-xl border border-slate-800 bg-[#0B132B] p-6 text-xs"
             >
               <h2 className="text-sm font-bold text-white">
-                Seuils de sécurité & intervention d&apos;intermédiaire
+                Recommandations de sécurité & accompagnement
               </h2>
+              <p className="text-[11px] leading-relaxed text-slate-400">
+                Ces seuils servent uniquement à afficher une recommandation. Aucun représentant n'est affecté automatiquement : les membres choisissent librement de demander un accompagnement. Le représentant ne reçoit ni ne conserve les fonds.
+              </p>
               <div>
                 <label className="mb-1 block text-slate-300">
-                  Seuil de montant déclenchant un intermédiaire ($)
+                  Montant à partir duquel CORIS recommande un représentant ($)
                 </label>
                 <input
                   type="number"
@@ -850,7 +853,7 @@ export default function AdminDashboardView({
               </div>
               <div>
                 <label className="mb-1 block text-slate-300">
-                  Nombre minimum de transactions vérifiées sans intermédiaire
+                  Nombre d'échanges vérifiés recommandé avant de considérer un profil comme expérimenté
                 </label>
                 <input
                   type="number"
