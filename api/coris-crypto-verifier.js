@@ -207,7 +207,7 @@ export async function verifyCorisCryptoTransfer({
   asset,
 }) {
   try {
-    const normalizedNetwork = String(network || "").toUpperCase();
+    const normalizedNetwork = String(network || "").trim().toUpperCase();
     const normalizedAsset = String(asset || "").trim().toUpperCase();
     if (!TOKENS[normalizedNetwork]?.[normalizedAsset]) {
       return result("rejected", "Combinaison jeton/réseau non autorisée. Acceptés : USDT-TRC20, USDT-BEP20 et USDC-BEP20.");
