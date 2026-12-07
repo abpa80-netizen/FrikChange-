@@ -94,7 +94,7 @@ export default function TransactionsView({
     await runAction(
       `/transactions/${tx.id}/submit-proof`,
       payload,
-      "Preuve enregistrée. CORIS vérifie automatiquement les transferts crypto pris en charge ; pour les crédits internes, le bénéficiaire doit vérifier son compte officiel."
+      "Preuve enregistrée. CORIS conserve le TXID déclaré sans vérifier la blockchain. Le bénéficiaire doit contrôler la réception dans son portefeuille ou compte officiel."
     );
     setTxid("");
     setReference("");
