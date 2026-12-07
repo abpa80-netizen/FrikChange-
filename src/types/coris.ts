@@ -104,6 +104,18 @@ export interface TransferProof {
   amountSent: number;
   note?: string;
   verificationNotice: string;
+  verification?: {
+    status: "verified" | "pending" | "rejected";
+    reason: string;
+    checkedAt: string;
+    network?: string;
+    asset?: string;
+    tokenContract?: string;
+    confirmations?: number;
+    requiredConfirmations?: number;
+    finality?: string;
+    chainId?: number;
+  };
   submittedAt: string;
   submittedBy: string;
 }
