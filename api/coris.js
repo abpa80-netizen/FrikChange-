@@ -1045,7 +1045,11 @@ export default async function corisHandler(req, res) {
         getPlatformSettings(supabase),
       ]);
 
-);
+      const amountThreshold = Number(settings.intermediary_amount_threshold || 1000);
+      const minTxThreshold = Number(settings.intermediary_min_tx_threshold || 3);
+      const recommendationReasons = [];
+      if (Number(claimedOffer.available_amount) >= amountThreshold) {
+        recommendationReasons.push(`Montant égal ou supérieur au seuil de recommandation (${amountThreshold}).`);
       }
       if (
         Number(seller?.verified_tx_count || 0) < minTxThreshold ||
