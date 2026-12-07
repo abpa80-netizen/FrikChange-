@@ -159,7 +159,8 @@ async function verifyBep20({ txid, recipientAddress, expectedAmount, asset }) {
 
   const latestBlock = BigInt(await rpc("eth_blockNumber"));
   const confirmations = Number(latestBlock - BigInt(receipt.blockNumber) + 1n);
-  const minimum = Math.max(15, Number(process.env.BSC_MIN_CONFIRMATIONS || 15));
+  const configuredMinimum = Number.parseInt(process.env.BSC_MIN_CONFIRMATIONS || "15", 10);
+  const minimum = Number.isFinite(configuredMinimum) ? Math.max(15, configuredMinimum) : 15;
   if (confirmations < minimum) {
     return result("pending", `Confirmations insuffisantes : ${confirmations}/${minimum}.`, {
       network: "BEP20",
@@ -207,7 +208,7 @@ export async function verifyCorisCryptoTransfer({
 }) {
   try {
     const normalizedNetwork = String(network || "").toUpperCase();
-    const normalizedAsset = String(asset || "").toUpperCase();
+    const normalizedAsset = String(asset || "").trim().toUpperCase();
     if (!TOKENS[normalizedNetwork]?.[normalizedAsset]) {
       return result("rejected", "Combinaison jeton/réseau non autorisée. Acceptés : USDT-TRC20, USDT-BEP20 et USDC-BEP20.");
     }
@@ -227,6 +228,8 @@ export async function verifyCorisCryptoTransfer({
       ? await verifyTron(args)
       : await verifyBep20(args);
   } catch (error) {
-    return result("pending", error?.message || "Vérification blockchain temporairement indisponible.");
+    const message = error?.message || "Vérification blockchain temporairement indisponible.";
+    const isInputError = /invalide|invalid|précision|precision|checksum|longueur/i.test(message);
+    return result(isInputError ? "rejected" : "pending", message);
   }
 }
