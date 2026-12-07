@@ -455,7 +455,7 @@ export default function TransactionsView({
                                     <option value="BEP20">BEP20</option>
                                   </select>
                                   <p className="text-[11px] text-slate-400">
-                                    CORIS reconnaît automatiquement les contrats autorisés. USDT est accepté sur TRC20 et BEP20 ; USDC uniquement sur BEP20 (version Binance-Peg).
+                                    CORIS reconnaît automatiquement les contrats autorisés : USDT TRC20 (Tether), USDT BEP20 (Binance-Peg BSC-USD) et USDC BEP20 (Binance-Peg). Aucun contrat n'est saisi manuellement.
                                   </p>
                                   <p className="text-[11px] text-slate-400">
                                     L'adresse de réception est reprise automatiquement depuis l'accord confirmé. Vérifiez-la dans les coordonnées du cédant avant d'envoyer.
