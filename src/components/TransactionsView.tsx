@@ -46,9 +46,6 @@ export default function TransactionsView({
   // Formulaire de preuve Crypto
   const [txid, setTxid] = useState("");
   const [network, setNetwork] = useState("TRC20");
-  const [tokenContract, setTokenContract] = useState("");
-  const [recipientAddress, setRecipientAddress] = useState("");
-  const [confirmations, setConfirmations] = useState("1");
 
   // Formulaire de preuve Start-up interne / Fiat
   const [reference, setReference] = useState("");
@@ -58,6 +55,7 @@ export default function TransactionsView({
 
   // Confirmation directe de réception
   const [verifiedDirectly, setVerifiedDirectly] = useState(false);
+  const [acceptEscrowTerms, setAcceptEscrowTerms] = useState(false);
 
   const selectedTx =
     transactions.find((t) => t.id === selectedTxId) || transactions[0] || null;
@@ -83,11 +81,8 @@ export default function TransactionsView({
     const payload = isCryptoLeg
       ? {
           txid,
-          network,
-          tokenContract,
-          recipientAddress,
+          network: tx.target_asset === "USDC" ? "BEP20" : network,
           amountSent: Number(amountSent || tx.target_amount),
-          confirmations: Number(confirmations || 0),
           note,
         }
       : {
@@ -100,7 +95,7 @@ export default function TransactionsView({
     await runAction(
       `/transactions/${tx.id}/submit-proof`,
       payload,
-      "Preuve déclarée enregistrée. En attente de vérification directe par le bénéficiaire."
+      "Preuve enregistrée. CORIS conserve le TXID déclaré sans vérifier la blockchain. Le bénéficiaire doit contrôler la réception dans son portefeuille ou compte officiel."
     );
     setTxid("");
     setReference("");
@@ -111,20 +106,18 @@ export default function TransactionsView({
     <div className="space-y-6">
       <div>
         <p className="text-xs font-semibold uppercase tracking-wider text-[#D4AF37]">
-          Espace sécurisé d&apos;exécution
+          Espace de coordination P2P
         </p>
-        <h1 className="mt-1 text-2xl font-bold text-white">Mes transactions</h1>
+        <h1 className="mt-1 text-2xl font-bold text-white">Mes échanges P2P</h1>
         <p className="mt-1 text-xs text-slate-400">
-          CORIS REACTOR ne détient aucun fonds, ne fournit aucun portefeuille de dépôt et
-          n&apos;agit jamais comme séquestre. Vérifiez toujours chaque transfert directement
-          dans l&apos;application de la start-up ou votre portefeuille avant confirmation.
+          Les transferts sont effectués directement entre les membres, en dehors de CORIS REACTOR. La plateforme ne reçoit, ne conserve et ne déplace aucun fonds. Elle sert uniquement à la mise en relation, au suivi des déclarations et des preuves, et à la gestion des signalements. Vérifiez chaque transfert dans votre portefeuille ou votre compte officiel avant de confirmer.
         </p>
       </div>
 
       {transactions.length === 0 ? (
         <div className="rounded-xl border border-dashed border-slate-800 bg-[#0B132B] p-10 text-center">
           <p className="text-sm font-medium text-slate-300">
-            Aucune transaction en cours ou passée.
+            Aucun dossier d'échange en cours ou passé.
           </p>
         </div>
       ) : (
@@ -146,6 +139,7 @@ export default function TransactionsView({
                   onClick={() => {
                     setSelectedTxId(tx.id);
                     setVerifiedDirectly(false);
+                    setAcceptEscrowTerms(false);
                   }}
                   className={`w-full rounded-xl border p-4 text-left transition cursor-pointer ${
                     isSelected
@@ -242,16 +236,135 @@ export default function TransactionsView({
                 <div className="rounded-lg border border-amber-500/30 bg-amber-950/20 p-4 text-xs">
                   <p className="flex items-center gap-2 font-semibold text-amber-300">
                     <Shield className="h-4 w-4" />
-                    Médiation d&apos;un intermédiaire reconnu déclenchée ({selectedTx.intermediary_trigger_reason})
+                    Accompagnement par un représentant demandé ({selectedTx.intermediary_trigger_reason})
                   </p>
                   <p className="mt-1 text-slate-300">
                     {selectedTx.intermediary
                       ? `Intermédiaire assigné : ${selectedTx.intermediary.full_name} (${selectedTx.intermediary.country}).`
-                      : "Aucun intermédiaire actif disponible automatiquement ; un administrateur peut en assigner un."}
+                      : "Aucun représentant disponible pour le moment. L'administration peut examiner la demande."}
                   </p>
                   <p className="mt-1 text-[11px] text-slate-400">
                     Garde-fou : un intermédiaire ne peut jamais valider unilatéralement les deux côtés de la transaction.
                   </p>
+                </div>
+              )}
+
+              {selectedTx.transaction_mode === "escrow" && (
+                <div className="rounded-lg border border-amber-500/30 bg-amber-950/20 p-4 text-xs space-y-2">
+                  <p className="font-semibold text-amber-200">
+                    <Shield className="mr-1 inline h-4 w-4" />
+                    Séquestre externe facultatif
+                  </p>
+                  <p className="text-slate-200">
+                    {selectedTx.escrow_status === "awaiting_seller_consent"
+                      ? "En attente de l'acceptation du séquestre par le vendeur."
+                      : selectedTx.escrow_status === "awaiting_authorized_custodian"
+                      ? "Les deux membres ont accepté le principe. L'administration doit désigner un dépositaire légalement habilité dans le même pays."
+                      : selectedTx.escrow_status === "awaiting_custodian_acceptance"
+                      ? "Un dépositaire a été désigné. Sa confirmation de mission est attendue."
+                      : selectedTx.escrow_status === "custodian_accepted"
+                      ? "Le dépositaire légalement habilité a accepté la mission. Les dépôts des deux membres doivent maintenant être effectués auprès de lui, hors de CORIS."
+                      : selectedTx.escrow_status === "deposit_declared"
+                      ? "Le dépositaire a enregistré au moins un dépôt. Les deux dépôts doivent être déclarés reçus avant que les membres puissent autoriser la libération."
+                      : selectedTx.escrow_status === "release_requested"
+                      ? "Les deux membres ont autorisé la libération. Le dépositaire doit confirmer l'exécution hors de CORIS."
+                      : selectedTx.escrow_status === "released"
+                      ? "Le dépositaire a déclaré la libération exécutée hors de CORIS. Chaque membre doit vérifier la réception effective avant de confirmer."
+                      : "Le statut du séquestre est en cours de traitement."}
+                  </p>
+                  <div className="grid gap-2 sm:grid-cols-2 text-[11px] text-slate-300">
+                    <p>Dépôt du vendeur : {selectedTx.escrow_seller_deposit_confirmed ? "Déclaré reçu" : "En attente"}</p>
+                    <p>Dépôt de l'acheteur : {selectedTx.escrow_buyer_deposit_confirmed ? "Déclaré reçu" : "En attente"}</p>
+                    <p>Accord de libération vendeur : {selectedTx.escrow_seller_release_approved ? "Donné" : "En attente"}</p>
+                    <p>Accord de libération acheteur : {selectedTx.escrow_buyer_release_approved ? "Donné" : "En attente"}</p>
+                    <p className="sm:col-span-2">Libération par le dépositaire : {selectedTx.escrow_released_by_custodian ? "Déclarée exécutée" : "Non déclarée"}</p>
+                  </div>
+                  <p className="text-[11px] text-slate-400">
+                    CORIS ne reçoit, ne conserve, ne bloque et ne libère aucun fonds. Le statut affiché est un suivi déclaratif. Les confirmations du dépositaire ne constituent pas une vérification indépendante de CORIS.
+                  </p>
+                  {selectedTx.intermediary?.user_id === user.id && selectedTx.escrow_custodian_accepted && (
+                    <div className="flex flex-wrap gap-2">
+                      {selectedTx.seller_transfer_proof && !selectedTx.escrow_seller_deposit_confirmed && (
+                        <button
+                          type="button"
+                          disabled={busy}
+                          onClick={() => runAction(
+                            `/transactions/${selectedTx.id}/escrow-action`,
+                            { action: "confirm_seller_deposit" },
+                            "Dépôt du vendeur déclaré reçu hors de CORIS."
+                          )}
+                          className="rounded border border-amber-400/40 px-3 py-2 text-amber-200 disabled:opacity-40"
+                        >
+                          Déclarer le dépôt du vendeur reçu
+                        </button>
+                      )}
+                      {selectedTx.buyer_transfer_proof && !selectedTx.escrow_buyer_deposit_confirmed && (
+                        <button
+                          type="button"
+                          disabled={busy}
+                          onClick={() => runAction(
+                            `/transactions/${selectedTx.id}/escrow-action`,
+                            { action: "confirm_buyer_deposit" },
+                            "Dépôt de l'acheteur déclaré reçu hors de CORIS."
+                          )}
+                          className="rounded border border-amber-400/40 px-3 py-2 text-amber-200 disabled:opacity-40"
+                        >
+                          Déclarer le dépôt de l'acheteur reçu
+                        </button>
+                      )}
+                      {selectedTx.escrow_seller_release_approved &&
+                        selectedTx.escrow_buyer_release_approved &&
+                        !selectedTx.escrow_released_by_custodian && (
+                          <button
+                            type="button"
+                            disabled={busy}
+                            onClick={() => runAction(
+                              `/transactions/${selectedTx.id}/escrow-action`,
+                              { action: "confirm_release" },
+                              "Libération déclarée exécutée par le dépositaire externe."
+                            )}
+                            className="rounded bg-[#D4AF37] px-3 py-2 font-bold text-[#070D1D] disabled:opacity-40"
+                          >
+                            Confirmer la libération externe
+                          </button>
+                        )}
+                    </div>
+                  )}
+                  {(selectedTx.seller_id === user.id || selectedTx.buyer_id === user.id) &&
+                    selectedTx.escrow_seller_deposit_confirmed &&
+                    selectedTx.escrow_buyer_deposit_confirmed &&
+                    ((selectedTx.seller_id === user.id && !selectedTx.escrow_seller_release_approved) ||
+                     (selectedTx.buyer_id === user.id && !selectedTx.escrow_buyer_release_approved)) && (
+                      <button
+                        type="button"
+                        disabled={busy}
+                        onClick={() => runAction(
+                          `/transactions/${selectedTx.id}/escrow-action`,
+                          { action: "approve_release" },
+                          "Votre accord de libération a été enregistré."
+                        )}
+                        className="rounded-lg bg-[#D4AF37] px-3 py-2 font-bold text-[#070D1D] disabled:opacity-40"
+                      >
+                        Autoriser la libération des fonds
+                      </button>
+                    )}
+                  {selectedTx.escrow_status === "awaiting_custodian_acceptance" &&
+                    selectedTx.intermediary?.user_id === user.id && (
+                      <button
+                        type="button"
+                        disabled={busy || !selectedTx.intermediary.custody_authorized}
+                        onClick={() =>
+                          runAction(
+                            `/transactions/${selectedTx.id}/accept-escrow-custody`,
+                            {},
+                            "Mission de séquestre acceptée. Les fonds restent gérés hors de CORIS."
+                          )
+                        }
+                        className="rounded-lg bg-[#D4AF37] px-3 py-2 font-bold text-[#070D1D] disabled:opacity-40"
+                      >
+                        Accepter la mission de dépositaire
+                      </button>
+                    )}
                 </div>
               )}
 
@@ -276,15 +389,30 @@ export default function TransactionsView({
                       {selectedTx.buyer_confirmed_terms ? "Confirmé" : "En attente"}
                     </span>
                   </div>
+                  {selectedTx.transaction_mode === "escrow" &&
+                    selectedTx.seller_id === user.id &&
+                    !selectedTx.seller_confirmed_terms && (
+                      <label className="flex items-start gap-2 rounded-lg border border-amber-500/30 bg-amber-950/20 p-3 text-xs text-amber-100">
+                        <input
+                          type="checkbox"
+                          checked={acceptEscrowTerms}
+                          onChange={(e) => setAcceptEscrowTerms(e.target.checked)}
+                          className="mt-0.5 accent-[#D4AF37]"
+                        />
+                        <span>
+                          J'accepte explicitement le recours à un séquestre externe. Je comprends que le dépositaire doit être légalement habilité dans notre pays et que les fonds seront conservés et transférés hors de CORIS.
+                        </span>
+                      </label>
+                    )}
                   {((selectedTx.seller_id === user.id && !selectedTx.seller_confirmed_terms) ||
                     (selectedTx.buyer_id === user.id && !selectedTx.buyer_confirmed_terms)) && (
                     <button
                       type="button"
-                      disabled={busy}
+                      disabled={busy || (selectedTx.transaction_mode === "escrow" && selectedTx.seller_id === user.id && !acceptEscrowTerms)}
                       onClick={() =>
                         runAction(
                           `/transactions/${selectedTx.id}/confirm-terms`,
-                          {},
+                          selectedTx.transaction_mode === "escrow" && selectedTx.seller_id === user.id ? { acceptEscrow: true } : {},
                           "Accord confirmé. L'espace privé est déverrouillé si la contrepartie a également confirmé."
                         )
                       }
@@ -358,17 +486,11 @@ export default function TransactionsView({
                               <p className="font-mono-num break-all">
                                 TXID : {selectedTx.buyer_transfer_proof.txid}
                               </p>
-                              <p>
-                                Réseau : {selectedTx.buyer_transfer_proof.network} · Confirmations :{" "}
-                                {selectedTx.buyer_transfer_proof.confirmations}
-                              </p>
+                              <p>Réseau déclaré : {selectedTx.buyer_transfer_proof.network}</p>
                               <p className="break-all">
-                                Contrat : {selectedTx.buyer_transfer_proof.tokenContract}
+                                Adresse déclarée : {selectedTx.buyer_transfer_proof.recipientAddress}
                               </p>
-                              <p className="break-all">
-                                Adresse : {selectedTx.buyer_transfer_proof.recipientAddress}
-                              </p>
-                              <p>Montant : {selectedTx.buyer_transfer_proof.amountSent}</p>
+                              <p>Montant déclaré : {selectedTx.buyer_transfer_proof.amountSent}</p>
                             </>
                           ) : (
                             <>
@@ -393,7 +515,7 @@ export default function TransactionsView({
                       {selectedTx.status === "Accord confirmé" && (
                         <button
                           type="button"
-                          disabled={busy}
+                          disabled={busy || (selectedTx.transaction_mode === "escrow" && selectedTx.escrow_status !== "custodian_accepted")}
                           onClick={() =>
                             runAction(
                               `/transactions/${selectedTx.id}/start-transfer`,
@@ -401,10 +523,12 @@ export default function TransactionsView({
                               "Transfert démarré."
                             )
                           }
-                          className="inline-flex items-center gap-2 rounded-lg border border-[#D4AF37]/50 bg-[#D4AF37]/10 px-4 py-2 text-xs font-bold text-[#FDE68A] hover:bg-[#D4AF37]/20 cursor-pointer"
+                          className="inline-flex items-center gap-2 rounded-lg border border-[#D4AF37]/50 bg-[#D4AF37]/10 px-4 py-2 text-xs font-bold text-[#FDE68A] hover:bg-[#D4AF37]/20 disabled:opacity-40 cursor-pointer"
                         >
                           <ExternalLink className="h-3.5 w-3.5" />
-                          Marquer le transfert comme démarré dans l&apos;application officielle
+                          {selectedTx.transaction_mode === "escrow" && selectedTx.escrow_status !== "custodian_accepted"
+                            ? "En attente du dépositaire habilité"
+                            : "Marquer le transfert comme démarré hors de CORIS"}
                         </button>
                       )}
 
@@ -447,31 +571,19 @@ export default function TransactionsView({
                                     className="rounded-lg border border-slate-700 bg-[#0B132B] px-3 py-2 text-xs text-white"
                                   />
                                   <select
-                                    value={network}
+                                    value={selectedTx.target_asset === "USDC" ? "BEP20" : network}
                                     onChange={(e) => setNetwork(e.target.value)}
                                     className="rounded-lg border border-slate-700 bg-[#0B132B] px-3 py-2 text-xs text-white"
                                   >
-                                    <option value="TRC20">TRC20</option>
+                                    {selectedTx.target_asset === "USDT" && <option value="TRC20">TRC20</option>}
                                     <option value="BEP20">BEP20</option>
-                                    <option value="ERC20">ERC20</option>
-                                    <option value="POLYGON">Polygon</option>
-                                    <option value="SOL">Solana</option>
                                   </select>
-                                  <input
-                                    type="text"
-                                    value={tokenContract}
-                                    onChange={(e) => setTokenContract(e.target.value)}
-                                    placeholder="Contrat du token (ex: TR7NHqje...)"
-                                    className="rounded-lg border border-slate-700 bg-[#0B132B] px-3 py-2 text-xs text-white"
-                                  />
-                                  <input
-                                    type="text"
-                                    required
-                                    value={recipientAddress}
-                                    onChange={(e) => setRecipientAddress(e.target.value)}
-                                    placeholder="Adresse destinataire exacte"
-                                    className="rounded-lg border border-slate-700 bg-[#0B132B] px-3 py-2 text-xs text-white"
-                                  />
+                                  <p className="text-[11px] text-slate-400">
+                                    CORIS reconnaît automatiquement les contrats autorisés : USDT TRC20 (Tether), USDT BEP20 (Binance-Peg BSC-USD) et USDC BEP20 (Binance-Peg). Aucun contrat n'est saisi manuellement.
+                                  </p>
+                                  <p className="text-[11px] text-slate-400">
+                                    L'adresse de réception est reprise automatiquement depuis l'accord confirmé. Vérifiez-la dans les coordonnées du cédant avant d'envoyer.
+                                  </p>
                                   <input
                                     type="number"
                                     step="0.01"
@@ -479,14 +591,6 @@ export default function TransactionsView({
                                     value={amountSent}
                                     onChange={(e) => setAmountSent(e.target.value)}
                                     placeholder={`Montant envoyé (${selectedTx.target_amount})`}
-                                    className="rounded-lg border border-slate-700 bg-[#0B132B] px-3 py-2 text-xs text-white"
-                                  />
-                                  <input
-                                    type="number"
-                                    min="0"
-                                    value={confirmations}
-                                    onChange={(e) => setConfirmations(e.target.value)}
-                                    placeholder="Confirmations blockchain constatées"
                                     className="rounded-lg border border-slate-700 bg-[#0B132B] px-3 py-2 text-xs text-white"
                                   />
                                 </div>
@@ -558,7 +662,7 @@ export default function TransactionsView({
                           <div className="flex flex-wrap gap-2">
                             <button
                               type="button"
-                              disabled={busy || !verifiedDirectly}
+                              disabled={busy || !verifiedDirectly || (selectedTx.transaction_mode === "escrow" && selectedTx.escrow_status !== "released")}
                               onClick={() =>
                                 runAction(
                                   `/transactions/${selectedTx.id}/confirm-receipt`,
@@ -569,7 +673,7 @@ export default function TransactionsView({
                               className="inline-flex items-center gap-2 rounded-lg bg-emerald-500 px-4 py-2 text-xs font-bold text-slate-950 hover:bg-emerald-400 disabled:opacity-40 cursor-pointer"
                             >
                               <CheckCircle2 className="h-4 w-4" />
-                              Confirmer la réception effective
+                              {selectedTx.transaction_mode === "escrow" && selectedTx.escrow_status !== "released" ? "En attente de libération du séquestre" : "Confirmer la réception effective"}
                             </button>
 
                             <button

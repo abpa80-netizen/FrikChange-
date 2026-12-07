@@ -79,7 +79,6 @@ export default function AdminDashboardView({
     intermediary_amount_threshold: 1000,
     intermediary_min_tx_threshold: 3,
     max_unverified_amount: 300,
-    require_independent_verification_crypto: true,
     commissions_enabled: false,
     commission_rate_percent: 0,
     maintenance_mode: false,
@@ -563,26 +562,59 @@ export default function AdminDashboardView({
                           Cédant : {tx.seller_profile?.full_name} · Contrepartie :{" "}
                           {tx.buyer_profile?.full_name}
                         </p>
+                        {tx.transaction_mode === "escrow" && (
+                          <p className="text-amber-300">
+                            Séquestre externe · {tx.escrow_status} · Dépositaire : {tx.escrow_custodian_id ? "Affecté" : "À désigner"}
+                          </p>
+                        )}
                       </div>
                       <div className="flex flex-wrap items-center gap-2">
-                        <select
-                          value={tx.intermediary_id || ""}
-                          onChange={(e) =>
-                            updateTransactionAdmin(tx.id, {
-                              intermediary_id: e.target.value || null,
-                            })
-                          }
-                          className="rounded border border-slate-700 bg-[#070D1D] px-2 py-1 text-xs text-white"
-                        >
-                          <option value="">Aucun intermédiaire</option>
-                          {intermediaries
-                            .filter((i) => i.status === "active")
-                            .map((i) => (
-                              <option key={i.id} value={i.id}>
-                                {i.full_name}
-                              </option>
-                            ))}
-                        </select>
+                        {tx.transaction_mode === "escrow" ? (
+                          <select
+                            value={tx.escrow_custodian_id || ""}
+                            onChange={(e) =>
+                              updateTransactionAdmin(tx.id, {
+                                escrow_custodian_id: e.target.value,
+                              })
+                            }
+                            className="rounded border border-amber-500/40 bg-[#070D1D] px-2 py-1 text-xs text-amber-200"
+                          >
+                            <option value="">Choisir un dépositaire habilité</option>
+                            {intermediaries
+                              .filter((i) =>
+                                i.status === "active" &&
+                                i.kyc_verified &&
+                                i.custody_authorized &&
+                                i.country === tx.seller_profile?.country &&
+                                i.country === tx.buyer_profile?.country &&
+                                (!i.custody_authorization_valid_until || i.custody_authorization_valid_until >= new Date().toISOString().slice(0, 10))
+                              )
+                              .map((i) => (
+                                <option key={i.id} value={i.id}>
+                                  {i.full_name} · {i.country}
+                                </option>
+                              ))}
+                          </select>
+                        ) : (
+                          <select
+                            value={tx.intermediary_id || ""}
+                            onChange={(e) =>
+                              updateTransactionAdmin(tx.id, {
+                                intermediary_id: e.target.value || null,
+                              })
+                            }
+                            className="rounded border border-slate-700 bg-[#070D1D] px-2 py-1 text-xs text-white"
+                          >
+                            <option value="">Aucun intermédiaire</option>
+                            {intermediaries
+                              .filter((i) => i.status === "active")
+                              .map((i) => (
+                                <option key={i.id} value={i.id}>
+                                  {i.full_name}
+                                </option>
+                              ))}
+                          </select>
+                        )}
 
                         <select
                           value={tx.status}
@@ -628,6 +660,15 @@ export default function AdminDashboardView({
                             {i.kyc_verified ? "Vérifié" : "En attente"} · Interventions :{" "}
                             {i.completed_interventions}
                           </p>
+                          <p className={i.custody_authorized ? "text-emerald-300" : "text-amber-300"}>
+                            Habilitation de conservation : {i.custody_authorized ? "Validée par l'administration" : "Non validée — aucune conservation autorisée"}
+                          </p>
+                          {i.custody_authorized && (
+                            <p className="text-slate-400">
+                              Autorité : {i.custody_authorization_issuer} · Pays : {i.custody_authorization_country}
+                              {i.custody_authorization_valid_until ? ` · Valable jusqu'au ${i.custody_authorization_valid_until}` : " · Sans échéance enregistrée"}
+                            </p>
+                          )}
                         </div>
                         <div className="flex flex-wrap gap-1.5">
                           <button
@@ -655,6 +696,48 @@ export default function AdminDashboardView({
                           </button>
                         </div>
                       </div>
+                      {!i.custody_authorized ? (
+                        <details className="rounded-lg border border-amber-500/30 bg-[#070D1D] p-3">
+                          <summary className="cursor-pointer font-semibold text-amber-200">
+                            Vérifier et valider l'habilitation légale
+                          </summary>
+                          <form
+                            className="mt-3 grid gap-2"
+                            onSubmit={(e) => {
+                              e.preventDefault();
+                              const data = new FormData(e.currentTarget);
+                              updateIntermediary(i.id, {
+                                custody_authorized: true,
+                                custody_authorization_country: String(data.get("auth_country") || ""),
+                                custody_authorization_issuer: String(data.get("auth_issuer") || ""),
+                                custody_authorization_reference: String(data.get("auth_reference") || ""),
+                                custody_authorization_valid_until: String(data.get("auth_expiry") || "") || null,
+                              });
+                            }}
+                          >
+                            <input name="auth_country" required defaultValue={i.country} placeholder="Pays de l'habilitation" className="rounded border border-slate-700 bg-[#0B132B] px-2 py-2 text-white" />
+                            <input name="auth_issuer" required placeholder="Autorité ou organisme émetteur" className="rounded border border-slate-700 bg-[#0B132B] px-2 py-2 text-white" />
+                            <input name="auth_reference" required placeholder="Référence du justificatif contrôlé" className="rounded border border-slate-700 bg-[#0B132B] px-2 py-2 text-white" />
+                            <label className="text-slate-400">Date d'expiration (laisser vide si sans échéance)
+                              <input name="auth_expiry" type="date" className="mt-1 block w-full rounded border border-slate-700 bg-[#0B132B] px-2 py-2 text-white" />
+                            </label>
+                            <p className="text-[11px] text-amber-300">
+                              Valider uniquement après contrôle réel du document et du droit de conserver des fonds dans ce pays.
+                            </p>
+                            <button type="submit" className="rounded bg-[#D4AF37] px-3 py-2 font-bold text-[#070D1D]">
+                              Confirmer l'habilitation contrôlée
+                            </button>
+                          </form>
+                        </details>
+                      ) : (
+                        <button
+                          type="button"
+                          onClick={() => updateIntermediary(i.id, { custody_authorized: false })}
+                          className="rounded border border-red-500/40 px-2 py-1 text-red-300"
+                        >
+                          Retirer l'habilitation
+                        </button>
+                      )}
                     </div>
                   ))
                 )}
@@ -830,11 +913,14 @@ export default function AdminDashboardView({
               className="max-w-xl space-y-4 rounded-xl border border-slate-800 bg-[#0B132B] p-6 text-xs"
             >
               <h2 className="text-sm font-bold text-white">
-                Seuils de sécurité & intervention d&apos;intermédiaire
+                Recommandations de sécurité & accompagnement
               </h2>
+              <p className="text-[11px] leading-relaxed text-slate-400">
+                Ces seuils servent uniquement à afficher une recommandation. Aucun représentant n'est affecté automatiquement : les membres choisissent librement de demander un accompagnement. Le représentant ne reçoit ni ne conserve les fonds.
+              </p>
               <div>
                 <label className="mb-1 block text-slate-300">
-                  Seuil de montant déclenchant un intermédiaire ($)
+                  Montant à partir duquel CORIS recommande un représentant ($)
                 </label>
                 <input
                   type="number"
@@ -850,7 +936,7 @@ export default function AdminDashboardView({
               </div>
               <div>
                 <label className="mb-1 block text-slate-300">
-                  Nombre minimum de transactions vérifiées sans intermédiaire
+                  Nombre d'échanges vérifiés recommandé avant de considérer un profil comme expérimenté
                 </label>
                 <input
                   type="number"

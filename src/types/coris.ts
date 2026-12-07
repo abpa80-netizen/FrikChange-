@@ -1,6 +1,7 @@
 export type UserRole = "member" | "intermediary" | "admin" | "super_admin";
 export type KycStatus = "unverified" | "pending" | "verified" | "rejected";
 export type ExchangeCategory = "internal_to_internal" | "internal_to_external";
+export type TransactionMode = "direct" | "escrow";
 export type SoughtAssetType = "STARTUP" | "USDT" | "USDC" | "FIAT";
 
 export type TransactionStatus =
@@ -96,9 +97,7 @@ export interface TransferProof {
   kind: "crypto" | "startup_internal" | "fiat";
   txid?: string;
   network?: string;
-  tokenContract?: string;
   recipientAddress?: string;
-  confirmations?: number;
   reference?: string;
   channel?: string;
   amountSent: number;
@@ -116,6 +115,12 @@ export interface CorisIntermediary {
   country: string;
   specialty: string;
   kyc_verified: boolean;
+  custody_authorized?: boolean;
+  custody_authorization_country?: string;
+  custody_authorization_issuer?: string;
+  custody_authorization_reference?: string;
+  custody_authorization_valid_until?: string | null;
+  custody_authorization_verified_at?: string | null;
   status: "pending" | "active" | "suspended";
   max_recommended_amount: number;
   completed_interventions: number;
@@ -134,6 +139,17 @@ export interface CorisTransaction {
   intermediary?: CorisIntermediary | null;
   intermediary_required: boolean;
   intermediary_trigger_reason: string;
+  transaction_mode: TransactionMode;
+  escrow_status: string;
+  escrow_requested_by_buyer: boolean;
+  escrow_requested_by_seller: boolean;
+  escrow_custodian_id?: string | null;
+  escrow_custodian_accepted: boolean;
+  escrow_seller_deposit_confirmed: boolean;
+  escrow_buyer_deposit_confirmed: boolean;
+  escrow_seller_release_approved: boolean;
+  escrow_buyer_release_approved: boolean;
+  escrow_released_by_custodian: boolean;
   intermediary_acknowledged_side?: "seller" | "buyer" | null;
   exchange_category: ExchangeCategory;
   source_startup_id: string;
@@ -189,7 +205,6 @@ export interface PlatformSettings {
   intermediary_amount_threshold: number;
   intermediary_min_tx_threshold: number;
   max_unverified_amount: number;
-  require_independent_verification_crypto?: boolean;
   commissions_enabled: boolean;
   commission_rate_percent: number;
   maintenance_mode: boolean;

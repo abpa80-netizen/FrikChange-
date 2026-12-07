@@ -24,7 +24,6 @@ const DEFAULT_SETTINGS = {
   intermediary_amount_threshold: 1000,
   intermediary_min_tx_threshold: 3,
   max_unverified_amount: 300,
-  require_independent_verification_crypto: true,
   commissions_enabled: false,
   commission_rate_percent: 0,
   maintenance_mode: false,
@@ -38,7 +37,7 @@ const PUBLIC_OFFER_COLUMNS =
   "id, creator_id, exchange_category, source_startup_id, available_amount, sought_asset_type, sought_startup_id, sought_fiat_currency, desired_amount, exchange_rate, country, terms, confirmed_transferable_internal, status, created_at, updated_at";
 
 const PUBLIC_INTERMEDIARY_COLUMNS =
-  "id, user_id, full_name, country, specialty, kyc_verified, status, max_recommended_amount, completed_interventions, created_at";
+  "id, user_id, full_name, country, specialty, kyc_verified, status, custody_authorized, max_recommended_amount, completed_interventions, created_at";
 
 function getSupabaseServerEnv() {
   const url = process.env.SUPABASE_URL || "";
@@ -333,6 +332,7 @@ function redactTransactionForViewer(
           country: intermediary.country,
           specialty: intermediary.specialty,
           kyc_verified: intermediary.kyc_verified,
+          custody_authorized: Boolean(intermediary.custody_authorized),
           status: intermediary.status,
           max_recommended_amount: Number(intermediary.max_recommended_amount || 0),
           completed_interventions: Number(intermediary.completed_interventions || 0),
@@ -341,6 +341,17 @@ function redactTransactionForViewer(
       : null,
     intermediary_required: Boolean(tx.intermediary_required),
     intermediary_trigger_reason: tx.intermediary_trigger_reason || "",
+    transaction_mode: tx.transaction_mode || "direct",
+    escrow_status: tx.escrow_status || "not_requested",
+    escrow_requested_by_buyer: Boolean(tx.escrow_requested_by_buyer),
+    escrow_requested_by_seller: Boolean(tx.escrow_requested_by_seller),
+    escrow_custodian_id: tx.escrow_custodian_id || null,
+    escrow_custodian_accepted: Boolean(tx.escrow_custodian_accepted),
+    escrow_seller_deposit_confirmed: Boolean(tx.escrow_seller_deposit_confirmed),
+    escrow_buyer_deposit_confirmed: Boolean(tx.escrow_buyer_deposit_confirmed),
+    escrow_seller_release_approved: Boolean(tx.escrow_seller_release_approved),
+    escrow_buyer_release_approved: Boolean(tx.escrow_buyer_release_approved),
+    escrow_released_by_custodian: Boolean(tx.escrow_released_by_custodian),
     intermediary_acknowledged_side: tx.intermediary_acknowledged_side || null,
     exchange_category: tx.exchange_category,
     source_startup_id: tx.source_startup_id,
@@ -433,9 +444,6 @@ export default async function corisHandler(req, res) {
         intermediary_amount_threshold: Number(settings.intermediary_amount_threshold),
         intermediary_min_tx_threshold: Number(settings.intermediary_min_tx_threshold),
         max_unverified_amount: Number(settings.max_unverified_amount),
-        require_independent_verification_crypto: Boolean(
-          settings.require_independent_verification_crypto
-        ),
         commissions_enabled: Boolean(settings.commissions_enabled),
         commission_rate_percent: Number(settings.commission_rate_percent || 0),
         maintenance_mode: Boolean(settings.maintenance_mode),
@@ -1040,40 +1048,54 @@ export default async function corisHandler(req, res) {
           .from("coris_intermediaries")
           .select(PUBLIC_INTERMEDIARY_COLUMNS)
           .eq("status", "active")
-          .eq("kyc_verified", true)
-          .limit(1),
+          .eq("kyc_verified", true),
         getPlatformSettings(supabase),
       ]);
 
-      const amountThreshold = Number(
-        settings.intermediary_amount_threshold || 1000
-      );
+      const amountThreshold = Number(settings.intermediary_amount_threshold || 1000);
       const minTxThreshold = Number(settings.intermediary_min_tx_threshold || 3);
-      const triggers = [];
+      const recommendationReasons = [];
       if (Number(claimedOffer.available_amount) >= amountThreshold) {
-        triggers.push(`Montant >= ${amountThreshold} $`);
+        recommendationReasons.push(`Montant égal ou supérieur au seuil de recommandation (${amountThreshold}).`);
       }
       if (
         Number(seller?.verified_tx_count || 0) < minTxThreshold ||
         Number(currentUser.verified_tx_count || 0) < minTxThreshold
       ) {
-        triggers.push(
-          `Historique inférieur à ${minTxThreshold} transactions vérifiées`
+        recommendationReasons.push(
+          `Historique inférieur à ${minTxThreshold} échanges vérifiés`
         );
       }
       if (
         Number(seller?.suspicious_flags || 0) > 0 ||
         Number(currentUser.suspicious_flags || 0) > 0 ||
-        Number(seller?.dispute_count || 0) > 0
+        Number(seller?.dispute_count || 0) > 0 ||
+        Number(currentUser.dispute_count || 0) > 0
       ) {
-        triggers.push("Vigilance de risque détectée");
+        recommendationReasons.push("Vigilance de risque détectée");
       }
 
-      const intermediaryRequired = triggers.length > 0;
+      // Le mode séquestre est facultatif et demandé explicitement par l'acheteur.
+      // Le vendeur devra accepter avant toute affectation d'un dépositaire externe.
+      const transactionMode = req.body?.transaction_mode === "escrow" ? "escrow" : "direct";
+      const escrowRequested = transactionMode === "escrow";
+      const intermediaryRequested = req.body?.request_intermediary === true || escrowRequested;
+      const sameCountry = seller?.country && seller.country === currentUser.country;
       const activeIntermediary =
-        intermediaryRequired && activeIntermediaries?.[0]
-          ? activeIntermediaries[0]
+        intermediaryRequested && !escrowRequested && sameCountry
+          ? (activeIntermediaries || []).find(
+              (item) => item.country === seller.country
+            ) || null
           : null;
+      const intermediaryRequired = intermediaryRequested && !escrowRequested;
+      const intermediaryReason = [
+        ...recommendationReasons,
+        ...(intermediaryRequested && !escrowRequested ? ["Accompagnement demandé par les membres"] : []),
+        ...(escrowRequested ? ["Séquestre externe demandé par l'acheteur"] : []),
+        ...(intermediaryRequested && !sameCountry
+          ? ["Aucun représentant affectable : les participants ne sont pas dans le même pays"]
+          : []),
+      ].join(" · ");
 
       const commissionRate = settings.commissions_enabled
         ? Number(settings.commission_rate_percent || 0)
@@ -1098,8 +1120,14 @@ export default async function corisHandler(req, res) {
             buyer_id: currentUser.id,
             intermediary_id: activeIntermediary?.id || null,
             intermediary_required: intermediaryRequired,
-            intermediary_trigger_reason: triggers.join(" · "),
+            intermediary_trigger_reason: intermediaryReason,
             intermediary_acknowledged_side: null,
+            transaction_mode: transactionMode,
+            escrow_status: escrowRequested ? "awaiting_seller_consent" : "not_requested",
+            escrow_requested_by_buyer: escrowRequested,
+            escrow_requested_by_seller: false,
+            escrow_custodian_id: null,
+            escrow_custodian_accepted: false,
             exchange_category: claimedOffer.exchange_category,
             source_startup_id: claimedOffer.source_startup_id,
             source_amount: Number(claimedOffer.available_amount),
@@ -1156,6 +1184,8 @@ export default async function corisHandler(req, res) {
         metadata: {
           offer_id: claimedOffer.id,
           intermediary_required: intermediaryRequired,
+          intermediary_requested: intermediaryRequested,
+          recommendation_reasons: recommendationReasons,
         },
       });
 
@@ -1169,6 +1199,103 @@ export default async function corisHandler(req, res) {
         .eq("status", "matched");
       return res.status(500).json({ error: err?.message || "Erreur serveur." });
     }
+  }
+
+  if (method === "POST" && subPath.match(/^\/transactions\/[^/]+\/escrow-action$/)) {
+    const txId = subPath.split("/")[2];
+    if (!isValidUuid(txId)) {
+      return res.status(400).json({ error: "Identifiant de transaction invalide." });
+    }
+    const { action } = req.body || {};
+    if (!["confirm_seller_deposit", "confirm_buyer_deposit", "approve_release", "confirm_release"].includes(action)) {
+      return res.status(400).json({ error: "Action de séquestre invalide." });
+    }
+    const { data: updatedTx, error } = await supabase.rpc("coris_escrow_action", {
+      p_transaction_id: txId,
+      p_user_id: currentUser.id,
+      p_action: action,
+    });
+    if (error) {
+      const message = String(error.message || "");
+      if (/CORIS_ESCROW_|not found|not authorized|participant required|proof required|deposits required/i.test(message)) {
+        return res.status(409).json({ error: message.replace(/^CORIS_/, "") });
+      }
+      return res.status(500).json({ error: "Échec de mise à jour du séquestre." });
+    }
+    await appendAuditLog(supabase, {
+      actorId: currentUser.id,
+      actorEmail: currentUser.email,
+      action: "UPDATE_EXTERNAL_ESCROW",
+      targetTable: "coris_transactions",
+      targetId: txId,
+      metadata: { escrow_action: action },
+    });
+    return res.status(200).json({ transaction: await hydrateTransaction(supabase, updatedTx, currentUser) });
+  }
+
+  if (method === "POST" && subPath.match(/^\/transactions\/[^/]+\/accept-escrow-custody$/)) {
+    const txId = subPath.split("/")[2];
+    if (!isValidUuid(txId)) {
+      return res.status(400).json({ error: "Identifiant de transaction invalide." });
+    }
+    const { data: tx } = await supabase
+      .from("coris_transactions")
+      .select("*")
+      .eq("id", txId)
+      .maybeSingle();
+    if (!tx || tx.status !== "Accord confirmé" || tx.transaction_mode !== "escrow" || tx.escrow_status !== "awaiting_custodian_acceptance") {
+      return res.status(409).json({ error: "Aucune mission de séquestre en attente pour ce représentant." });
+    }
+    if (!tx.escrow_custodian_id) {
+      return res.status(409).json({ error: "Aucun dépositaire n'a été affecté à cette transaction." });
+    }
+    const { data: custodian } = await supabase
+      .from("coris_intermediaries")
+      .select("id, user_id, country, status, kyc_verified, custody_authorized, custody_authorization_country, custody_authorization_valid_until, custody_authorization_verified_by")
+      .eq("id", tx.escrow_custodian_id)
+      .maybeSingle();
+    const { data: parties } = await supabase
+      .from("coris_profiles")
+      .select("id, country")
+      .in("id", [tx.seller_id, tx.buyer_id]);
+    const sameCountry = parties?.length === 2 && parties[0].country === parties[1].country && parties[0].country === custodian?.country;
+    const authorizationCurrent = !custodian?.custody_authorization_valid_until ||
+      custodian.custody_authorization_valid_until >= new Date().toISOString().slice(0, 10);
+    if (
+      !custodian ||
+      custodian.user_id !== currentUser.id ||
+      custodian.status !== "active" ||
+      !custodian.kyc_verified ||
+      !custodian.custody_authorized ||
+      !custodian.custody_authorization_verified_by ||
+      custodian.custody_authorization_country !== custodian.country ||
+      !authorizationCurrent ||
+      !sameCountry
+    ) {
+      return res.status(403).json({ error: "Votre habilitation de conservation n'est pas validée, n'est plus valable ou ne correspond pas au pays des deux membres." });
+    }
+    const { data: updatedTx, error } = await supabase
+      .from("coris_transactions")
+      .update({
+        escrow_custodian_accepted: true,
+        escrow_status: "custodian_accepted",
+        updated_at: new Date().toISOString(),
+      })
+      .eq("id", txId)
+      .eq("escrow_status", "awaiting_custodian_acceptance")
+      .select("*")
+      .maybeSingle();
+    if (error) return res.status(500).json({ error: error.message });
+    if (!updatedTx) return res.status(409).json({ error: "La mission a déjà été modifiée." });
+    await appendAuditLog(supabase, {
+      actorId: currentUser.id,
+      actorEmail: currentUser.email,
+      action: "ACCEPT_EXTERNAL_ESCROW_CUSTODY",
+      targetTable: "coris_transactions",
+      targetId: txId,
+      metadata: { custodian_id: custodian.id },
+    });
+    return res.status(200).json({ transaction: await hydrateTransaction(supabase, updatedTx, currentUser) });
   }
 
   if (method === "POST" && subPath.match(/^\/transactions\/[^/]+\/confirm-terms$/)) {
@@ -1203,10 +1330,21 @@ export default async function corisHandler(req, res) {
       ? Boolean(tx.buyer_confirmed_terms)
       : Boolean(tx.seller_confirmed_terms);
 
+    const { acceptEscrow } = req.body || {};
+    if (isSeller && tx.transaction_mode === "escrow" && acceptEscrow !== true) {
+      return res.status(400).json({
+        error: "Confirmez explicitement votre accord pour le séquestre externe avant de valider les conditions.",
+      });
+    }
+
     const updateFields = {
       [sideField]: true,
       updated_at: new Date().toISOString(),
     };
+    if (isSeller && tx.transaction_mode === "escrow") {
+      updateFields.escrow_requested_by_seller = true;
+      updateFields.escrow_status = "awaiting_authorized_custodian";
+    }
     if (otherConfirmed) {
       updateFields.status = "Accord confirmé";
     }
@@ -1249,6 +1387,47 @@ export default async function corisHandler(req, res) {
     const txId = subPath.split("/")[2];
     if (!isValidUuid(txId)) {
       return res.status(400).json({ error: "Identifiant de transaction invalide." });
+    }
+    const { data: currentTx } = await supabase
+      .from("coris_transactions")
+      .select("id, seller_id, buyer_id, transaction_mode, escrow_status, escrow_custodian_accepted, escrow_custodian_id")
+      .eq("id", txId)
+      .maybeSingle();
+    if (!currentTx || (currentTx.seller_id !== currentUser.id && currentTx.buyer_id !== currentUser.id)) {
+      return res.status(404).json({ error: "Transaction introuvable ou accès refusé." });
+    }
+    if (currentTx.transaction_mode === "escrow") {
+      if (currentTx.escrow_status !== "custodian_accepted" || !currentTx.escrow_custodian_id) {
+        return res.status(409).json({
+          error: "Le transfert est bloqué : les deux membres doivent accepter le séquestre et un dépositaire légalement habilité doit avoir accepté la mission.",
+        });
+      }
+      const { data: custodian } = await supabase
+        .from("coris_intermediaries")
+        .select("id, country, status, kyc_verified, custody_authorized, custody_authorization_country, custody_authorization_valid_until, custody_authorization_verified_by")
+        .eq("id", currentTx.escrow_custodian_id)
+        .maybeSingle();
+      const { data: parties } = await supabase
+        .from("coris_profiles")
+        .select("id, country")
+        .in("id", [currentTx.seller_id, currentTx.buyer_id]);
+      const sameCountry = parties?.length === 2 && parties[0].country === parties[1].country && parties[0].country === custodian?.country;
+      const authorizationCurrent = !custodian?.custody_authorization_valid_until ||
+        custodian.custody_authorization_valid_until >= new Date().toISOString().slice(0, 10);
+      if (
+        !custodian ||
+        custodian.status !== "active" ||
+        !custodian.kyc_verified ||
+        !custodian.custody_authorized ||
+        !custodian.custody_authorization_verified_by ||
+        custodian.custody_authorization_country !== custodian.country ||
+        !authorizationCurrent ||
+        !sameCountry
+      ) {
+        return res.status(409).json({
+          error: "Le dépositaire ne remplit plus les conditions d'habilitation ou de pays. Le transfert est bloqué.",
+        });
+      }
     }
     const { data: updatedTx, error } = await supabase
       .from("coris_transactions")
@@ -1329,32 +1508,48 @@ export default async function corisHandler(req, res) {
 
     let proofRecord;
     if (isCryptoLeg) {
-      const {
-        txid,
-        network,
-        tokenContract,
-        recipientAddress,
-        amountSent,
-        confirmations,
-        note,
-      } = body;
-      if (!txid || !network || !recipientAddress || !amountSent) {
+      const { txid, network, amountSent, note } = body;
+      if (!txid || !network || !amountSent) {
         return res.status(400).json({
           error:
-            "Pour un transfert crypto (USDT/USDC), renseignez obligatoirement : TXID, réseau, adresse destinataire et montant.",
+            "Pour un transfert crypto, renseignez le TXID, le réseau et le montant convenu.",
         });
       }
+      const normalizedNetwork = String(network || "").trim().toUpperCase();
+      const allowedNetworks = String(tx.target_asset || "").toUpperCase() === "USDC"
+        ? ["BEP20"]
+        : ["TRC20", "BEP20"];
+      if (!allowedNetworks.includes(normalizedNetwork)) {
+        return res.status(400).json({
+          error: "Réseau non autorisé pour cet actif. USDT : TRC20 ou BEP20 ; USDC : BEP20.",
+        });
+      }
+      const expectedRecipient = String(
+        tx.seller_receiving_details?.receiving_target || ""
+      ).trim();
+      if (!expectedRecipient) {
+        return res.status(409).json({
+          error: "L'adresse de réception du vendeur n'est pas enregistrée dans l'accord P2P.",
+        });
+      }
+      if (
+        !Number.isFinite(Number(amountSent)) ||
+        Math.abs(Number(amountSent) - Number(tx.target_amount)) > 0.00000001
+      ) {
+        return res.status(400).json({
+          error: "Le montant déclaré doit correspondre exactement au montant convenu entre les membres.",
+        });
+      }
+
       proofRecord = {
         kind: "crypto",
         txid: String(txid).trim(),
-        network: String(network).trim(),
-        tokenContract: String(tokenContract || "Contrat officiel du réseau").trim(),
-        recipientAddress: String(recipientAddress).trim(),
+        network: normalizedNetwork,
+        recipientAddress: expectedRecipient,
         amountSent: Number(amountSent),
-        confirmations: Number(confirmations || 0),
         note: String(note || "").trim(),
         verificationNotice:
-          "Déclaré par l'expéditeur — Vérification indépendante requise sur explorateur blockchain (aucune capture n'est considérée comme preuve vérifiée).",
+          "TXID déclaré par le membre. CORIS ne vérifie pas automatiquement la blockchain ; le bénéficiaire doit contrôler la réception dans son portefeuille officiel.",
         submittedAt: new Date().toISOString(),
         submittedBy: currentUser.id,
       };
@@ -1387,7 +1582,10 @@ export default async function corisHandler(req, res) {
       .from("coris_transactions")
       .update({
         [proofColumn]: proofRecord,
-        status: "Preuve déposée",
+        status:
+          proofRecord.kind === "crypto" && proofRecord.verification?.status !== "verified"
+            ? "Vérification indépendante"
+            : "Preuve déposée",
         updated_at: new Date().toISOString(),
       })
       .eq("id", txId)
@@ -1426,14 +1624,15 @@ export default async function corisHandler(req, res) {
     if (verifiedDirectly !== true) {
       return res.status(400).json({
         error:
-          "Vous devez confirmer avoir vérifié la réception réelle directement dans votre application start-up ou compte.",
+          "Vous devez confirmer avoir vérifié la réception réelle directement dans votre compte officiel, application de start-up ou portefeuille externe.",
       });
     }
 
-    const [{ data: tx }, settings] = await Promise.all([
-      supabase.from("coris_transactions").select("*").eq("id", txId).maybeSingle(),
-      getPlatformSettings(supabase),
-    ]);
+    let { data: tx } = await supabase
+      .from("coris_transactions")
+      .select("*")
+      .eq("id", txId)
+      .maybeSingle();
 
     if (!tx) return res.status(404).json({ error: "Transaction introuvable." });
     const isSeller = tx.seller_id === currentUser.id;
@@ -1444,47 +1643,27 @@ export default async function corisHandler(req, res) {
     if (!["Preuve déposée", "Réception confirmée"].includes(tx.status)) {
       return res.status(409).json({
         error:
-          "La réception ne peut être confirmée qu'après le dépôt d'une preuve de transfert.",
+          "La réception ne peut être confirmée qu'après le dépôt d'une preuve. Pour les cryptoactifs, le bénéficiaire doit vérifier lui-même la réception dans son portefeuille officiel.",
       });
     }
 
-    const confirmCol = isSeller
-      ? "seller_received_confirmed"
-      : "buyer_received_confirmed";
-    if (tx[confirmCol]) {
-      return res.status(409).json({
-        error: "Vous avez déjà confirmé la réception pour cette transaction.",
-      });
+    // CORIS enregistre les confirmations des membres sans certifier le transfert externe.
+    const { data: updatedTx, error } = await supabase.rpc(
+      "coris_confirm_receipt",
+      {
+        p_transaction_id: txId,
+        p_user_id: currentUser.id,
+        p_require_independent_verification: false,
+      }
+    );
+
+    if (error) {
+      const message = String(error.message || "");
+      if (/CORIS_|not found|already confirmed|not allowed|invalid status/i.test(message)) {
+        return res.status(409).json({ error: message.replace(/^CORIS_/, "") });
+      }
+      return res.status(500).json({ error: "Échec de confirmation de réception." });
     }
-
-    const otherReceived = isSeller
-      ? Boolean(tx.buyer_received_confirmed)
-      : Boolean(tx.seller_received_confirmed);
-
-    let nextStatus = "Réception confirmée";
-    if (otherReceived) {
-      const requiresIndependent =
-        Boolean(settings.require_independent_verification_crypto) &&
-        tx.exchange_category === "internal_to_external" &&
-        (tx.target_asset === "USDT" || tx.target_asset === "USDC") &&
-        Boolean(tx.intermediary_required);
-      nextStatus = requiresIndependent ? "Vérification indépendante" : "Terminée";
-    }
-
-    const { data: updatedTx, error } = await supabase
-      .from("coris_transactions")
-      .update({
-        [confirmCol]: true,
-        status: nextStatus,
-        updated_at: new Date().toISOString(),
-      })
-      .eq("id", txId)
-      .eq(confirmCol, false)
-      .in("status", ["Preuve déposée", "Réception confirmée"])
-      .select("*")
-      .maybeSingle();
-
-    if (error) return res.status(500).json({ error: error.message });
     if (!updatedTx) {
       return res.status(409).json({
         error: "Conflit d'état lors de la confirmation. Rechargez la transaction.",
@@ -1597,6 +1776,9 @@ export default async function corisHandler(req, res) {
 
   if (method === "POST" && subPath.match(/^\/transactions\/[^/]+\/cancel$/)) {
     const txId = subPath.split("/")[2];
+    if (!isValidUuid(txId)) {
+      return res.status(400).json({ error: "Identifiant de transaction invalide." });
+    }
     const { data: tx } = await supabase
       .from("coris_transactions")
       .select("*")
@@ -1612,21 +1794,28 @@ export default async function corisHandler(req, res) {
       return res.status(403).json({ error: "Accès refusé." });
     }
 
+    // Annulation uniquement avant tout dépôt de preuve. Après une preuve,
+    // le dossier doit suivre le processus de litige.
     const { data: updatedTx, error } = await supabase
       .from("coris_transactions")
       .update({
         status: "Annulée",
+        ...(tx.transaction_mode === "escrow" ? { escrow_status: "cancelled" } : {}),
         updated_at: new Date().toISOString(),
       })
       .eq("id", txId)
-      .not("status", "in", '("Terminée","Annulée")')
+      .in("status", ["En attente d'acceptation", "Accord confirmé"])
+      .is("seller_transfer_proof", null)
+      .is("buyer_transfer_proof", null)
+      .eq("seller_received_confirmed", false)
+      .eq("buyer_received_confirmed", false)
       .select("*")
       .maybeSingle();
 
     if (error) return res.status(500).json({ error: error.message });
     if (!updatedTx) {
       return res.status(409).json({
-        error: "Impossible d'annuler une transaction déjà terminée ou annulée.",
+        error: "Annulation impossible après dépôt d'une preuve ou confirmation de réception. Ouvrez un litige si nécessaire.",
       });
     }
 
@@ -1798,7 +1987,7 @@ export default async function corisHandler(req, res) {
     if (transaction_id) {
       const { data: tx } = await supabase
         .from("coris_transactions")
-        .select("id, seller_id, buyer_id, status")
+        .select("id, seller_id, buyer_id, status, transaction_mode")
         .eq("id", String(transaction_id))
         .maybeSingle();
 
@@ -1819,6 +2008,7 @@ export default async function corisHandler(req, res) {
           .from("coris_transactions")
           .update({
             status: "Litige ouvert",
+            ...(tx.transaction_mode === "escrow" ? { escrow_status: "disputed" } : {}),
             updated_at: new Date().toISOString(),
           })
           .eq("id", tx.id)
@@ -1991,13 +2181,18 @@ export default async function corisHandler(req, res) {
         }
         updates.is_suspended = is_suspended;
       }
-      if (
-        role &&
-        ["member", "intermediary", "admin", "super_admin"].includes(role)
-      ) {
-        if (role === "super_admin" && currentUser.role !== "super_admin") {
+      if (role !== undefined) {
+        if (!["member", "intermediary", "admin", "super_admin"].includes(role)) {
+          return res.status(400).json({ error: "Rôle demandé invalide." });
+        }
+        if (currentUser.role !== "super_admin") {
           return res.status(403).json({
-            error: "Seul un super_admin peut attribuer le rôle super_admin.",
+            error: "Seul un super_admin peut modifier les rôles des membres.",
+          });
+        }
+        if (memberId === currentUser.id && role !== currentUser.role) {
+          return res.status(400).json({
+            error: "Vous ne pouvez pas modifier votre propre rôle.",
           });
         }
         updates.role = role;
@@ -2161,7 +2356,7 @@ export default async function corisHandler(req, res) {
 
     if (method === "PATCH" && subPath.match(/^\/admin\/transactions\/[^/]+$/)) {
       const txId = subPath.split("/")[3];
-      const { status, intermediary_id } = req.body || {};
+      const { status, intermediary_id, escrow_custodian_id } = req.body || {};
 
       const { data: currentTx } = await supabase
         .from("coris_transactions")
@@ -2176,7 +2371,68 @@ export default async function corisHandler(req, res) {
       if (intermediary_id !== undefined) {
         updates.intermediary_id = intermediary_id || null;
       }
+      if (escrow_custodian_id !== undefined) {
+        if (
+          currentTx.status !== "Accord confirmé" ||
+          currentTx.transaction_mode !== "escrow" ||
+          !currentTx.escrow_requested_by_buyer ||
+          !currentTx.escrow_requested_by_seller
+        ) {
+          return res.status(409).json({ error: "Le séquestre doit être demandé par l'acheteur et accepté par le vendeur avant l'affectation d'un dépositaire." });
+        }
+        const { data: custodian } = await supabase
+          .from("coris_intermediaries")
+          .select("id, country, status, kyc_verified, custody_authorized, custody_authorization_country, custody_authorization_valid_until, custody_authorization_verified_by")
+          .eq("id", String(escrow_custodian_id || ""))
+          .maybeSingle();
+        const { data: parties } = await supabase
+          .from("coris_profiles")
+          .select("id, country")
+          .in("id", [currentTx.seller_id, currentTx.buyer_id]);
+        const sameCountry = parties?.length === 2 && parties[0].country === parties[1].country && parties[0].country === custodian?.country;
+        const authorizationCurrent = !custodian?.custody_authorization_valid_until ||
+          custodian.custody_authorization_valid_until >= new Date().toISOString().slice(0, 10);
+        if (
+          !custodian ||
+          custodian.status !== "active" ||
+          !custodian.kyc_verified ||
+          !custodian.custody_authorized ||
+          !custodian.custody_authorization_verified_by ||
+          custodian.custody_authorization_country !== custodian.country ||
+          !authorizationCurrent ||
+          !sameCountry
+        ) {
+          return res.status(400).json({ error: "Dépositaire refusé : habilitation légale validée, identité vérifiée, validité et pays des deux membres requis." });
+        }
+        updates.escrow_custodian_id = custodian.id;
+        updates.intermediary_id = custodian.id;
+        updates.escrow_custodian_accepted = false;
+        updates.escrow_status = "awaiting_custodian_acceptance";
+      }
       if (status && TRANSACTION_STATUSES.includes(status)) {
+        if (status === "Terminée") {
+          if (
+            !currentTx.seller_received_confirmed ||
+            !currentTx.buyer_received_confirmed
+          ) {
+            return res.status(409).json({
+              error: "Clôture administrative refusée : les confirmations des deux membres sont obligatoires.",
+            });
+          }
+          if (
+            currentTx.transaction_mode === "escrow" &&
+            (
+              currentTx.escrow_status !== "released" ||
+              !currentTx.escrow_released_by_custodian ||
+              !currentTx.escrow_seller_release_approved ||
+              !currentTx.escrow_buyer_release_approved
+            )
+          ) {
+            return res.status(409).json({
+              error: "Clôture administrative refusée : le dépositaire doit avoir déclaré la libération après l'accord des deux membres.",
+            });
+          }
+        }
         updates.status = status;
       }
 
@@ -2291,7 +2547,17 @@ export default async function corisHandler(req, res) {
 
     if (method === "PATCH" && subPath.match(/^\/admin\/intermediaries\/[^/]+$/)) {
       const interId = subPath.split("/")[3];
-      const { status, kyc_verified, max_recommended_amount, notes } = req.body || {};
+      const {
+        status,
+        kyc_verified,
+        max_recommended_amount,
+        notes,
+        custody_authorized,
+        custody_authorization_country,
+        custody_authorization_issuer,
+        custody_authorization_reference,
+        custody_authorization_valid_until,
+      } = req.body || {};
       const updates = { updated_at: new Date().toISOString() };
       if (status && ["pending", "active", "suspended"].includes(status)) {
         updates.status = status;
@@ -2301,6 +2567,46 @@ export default async function corisHandler(req, res) {
         updates.max_recommended_amount = max_recommended_amount;
       }
       if (notes !== undefined) updates.notes = String(notes);
+      if (typeof custody_authorized === "boolean") {
+        if (custody_authorized) {
+          const authCountry = String(custody_authorization_country || "").trim();
+          const authIssuer = String(custody_authorization_issuer || "").trim();
+          const authReference = String(custody_authorization_reference || "").trim();
+          const expiry = custody_authorization_valid_until
+            ? String(custody_authorization_valid_until).trim()
+            : null;
+          if (!authCountry || !authIssuer || !authReference || !/^\d{4}-\d{2}-\d{2}$/.test(expiry || "9999-12-31")) {
+            return res.status(400).json({ error: "Pour valider l'habilitation, renseignez le pays, l'autorité émettrice, la référence du justificatif et une date d'expiration valide ou laissez-la vide si l'autorisation est sans échéance." });
+          }
+          const { data: currentInter } = await supabase
+            .from("coris_intermediaries")
+            .select("country, status, kyc_verified")
+            .eq("id", interId)
+            .maybeSingle();
+          if (
+            !currentInter ||
+            authCountry !== currentInter.country ||
+            currentInter.status !== "active" ||
+            !currentInter.kyc_verified
+          ) {
+            return res.status(400).json({ error: "Le pays de l'habilitation doit correspondre au pays du représentant." });
+          }
+          if (expiry && expiry < new Date().toISOString().slice(0, 10)) {
+            return res.status(400).json({ error: "L'habilitation est déjà expirée." });
+          }
+          updates.custody_authorized = true;
+          updates.custody_authorization_country = authCountry;
+          updates.custody_authorization_issuer = authIssuer;
+          updates.custody_authorization_reference = authReference;
+          updates.custody_authorization_valid_until = expiry;
+          updates.custody_authorization_verified_by = currentUser.id;
+          updates.custody_authorization_verified_at = new Date().toISOString();
+        } else {
+          updates.custody_authorized = false;
+          updates.custody_authorization_verified_by = null;
+          updates.custody_authorization_verified_at = null;
+        }
+      }
 
       const { data: updated, error } = await supabase
         .from("coris_intermediaries")
