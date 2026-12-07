@@ -1210,7 +1210,7 @@ export default async function corisHandler(req, res) {
       .select("*")
       .eq("id", txId)
       .maybeSingle();
-    if (!tx || tx.transaction_mode !== "escrow" || tx.escrow_status !== "awaiting_custodian_acceptance") {
+    if (!tx || tx.status !== "Accord confirmé" || tx.transaction_mode !== "escrow" || tx.escrow_status !== "awaiting_custodian_acceptance") {
       return res.status(409).json({ error: "Aucune mission de séquestre en attente pour ce représentant." });
     }
     if (!tx.escrow_custodian_id) {
@@ -1758,6 +1758,7 @@ export default async function corisHandler(req, res) {
       .from("coris_transactions")
       .update({
         status: "Annulée",
+        ...(tx.transaction_mode === "escrow" ? { escrow_status: "cancelled" } : {}),
         updated_at: new Date().toISOString(),
       })
       .eq("id", txId)
@@ -1944,7 +1945,7 @@ export default async function corisHandler(req, res) {
     if (transaction_id) {
       const { data: tx } = await supabase
         .from("coris_transactions")
-        .select("id, seller_id, buyer_id, status")
+        .select("id, seller_id, buyer_id, status, transaction_mode")
         .eq("id", String(transaction_id))
         .maybeSingle();
 
@@ -1965,6 +1966,7 @@ export default async function corisHandler(req, res) {
           .from("coris_transactions")
           .update({
             status: "Litige ouvert",
+            ...(tx.transaction_mode === "escrow" ? { escrow_status: "disputed" } : {}),
             updated_at: new Date().toISOString(),
           })
           .eq("id", tx.id)
@@ -2329,6 +2331,7 @@ export default async function corisHandler(req, res) {
       }
       if (escrow_custodian_id !== undefined) {
         if (
+          currentTx.status !== "Accord confirmé" ||
           currentTx.transaction_mode !== "escrow" ||
           !currentTx.escrow_requested_by_buyer ||
           !currentTx.escrow_requested_by_seller
