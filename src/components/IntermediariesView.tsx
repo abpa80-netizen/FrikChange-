@@ -59,7 +59,7 @@ export default function IntermediariesView({
             Rôle et limites du représentant
           </h2>
           <p className="mt-2 text-xs leading-relaxed text-slate-300">
-            Un représentant reconnu facilite la communication et aide à traiter les signalements. Il <strong>ne reçoit, ne conserve et ne transfère jamais les fonds</strong>. Les membres effectuent leurs transferts directement entre eux et chacun confirme lui-même la réception sur son compte ou portefeuille officiel. L'accompagnement est facultatif.
+            Un représentant peut faciliter la communication et aider à traiter les signalements. Seul un représentant portant la mention « Habilitation de séquestre contrôlée » peut être proposé pour conserver des fonds hors de CORIS, dans le pays couvert par son autorisation. Un représentant sans cette habilitation ne peut jamais recevoir ni conserver les fonds. CORIS ne détient, ne bloque et ne transfère aucun actif.
           </p>
         </div>
       </section>
@@ -93,6 +93,11 @@ export default function IntermediariesView({
                     Identité vérifiée
                   </span>
                 )}
+              </div>
+              <div className={inter.custody_authorized ? "mt-3 rounded-lg border border-emerald-500/30 bg-emerald-950/15 p-2 text-xs text-emerald-300" : "mt-3 rounded-lg border border-slate-700 bg-[#070D1D] p-2 text-xs text-slate-400"}>
+                {inter.custody_authorized
+                  ? "Habilitation de séquestre contrôlée par l'administration — mission possible uniquement dans le pays autorisé et après acceptation."
+                  : "Coordination uniquement — non autorisé à conserver les fonds."}
               </div>
               <div className="mt-3 flex items-center justify-between border-t border-slate-800 pt-3 text-xs text-slate-400">
                 <span>
