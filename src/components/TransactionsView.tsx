@@ -55,6 +55,7 @@ export default function TransactionsView({
 
   // Confirmation directe de réception
   const [verifiedDirectly, setVerifiedDirectly] = useState(false);
+  const [acceptEscrowTerms, setAcceptEscrowTerms] = useState(false);
 
   const selectedTx =
     transactions.find((t) => t.id === selectedTxId) || transactions[0] || null;
@@ -138,6 +139,7 @@ export default function TransactionsView({
                   onClick={() => {
                     setSelectedTxId(tx.id);
                     setVerifiedDirectly(false);
+                    setAcceptEscrowTerms(false);
                   }}
                   className={`w-full rounded-xl border p-4 text-left transition cursor-pointer ${
                     isSelected
@@ -308,15 +310,30 @@ export default function TransactionsView({
                       {selectedTx.buyer_confirmed_terms ? "Confirmé" : "En attente"}
                     </span>
                   </div>
+                  {selectedTx.transaction_mode === "escrow" &&
+                    selectedTx.seller_id === user.id &&
+                    !selectedTx.seller_confirmed_terms && (
+                      <label className="flex items-start gap-2 rounded-lg border border-amber-500/30 bg-amber-950/20 p-3 text-xs text-amber-100">
+                        <input
+                          type="checkbox"
+                          checked={acceptEscrowTerms}
+                          onChange={(e) => setAcceptEscrowTerms(e.target.checked)}
+                          className="mt-0.5 accent-[#D4AF37]"
+                        />
+                        <span>
+                          J'accepte explicitement le recours à un séquestre externe. Je comprends que le dépositaire doit être légalement habilité dans notre pays et que les fonds seront conservés et transférés hors de CORIS.
+                        </span>
+                      </label>
+                    )}
                   {((selectedTx.seller_id === user.id && !selectedTx.seller_confirmed_terms) ||
                     (selectedTx.buyer_id === user.id && !selectedTx.buyer_confirmed_terms)) && (
                     <button
                       type="button"
-                      disabled={busy}
+                      disabled={busy || (selectedTx.transaction_mode === "escrow" && selectedTx.seller_id === user.id && !acceptEscrowTerms)}
                       onClick={() =>
                         runAction(
                           `/transactions/${selectedTx.id}/confirm-terms`,
-                          {},
+                          selectedTx.transaction_mode === "escrow" && selectedTx.seller_id === user.id ? { acceptEscrow: true } : {},
                           "Accord confirmé. L'espace privé est déverrouillé si la contrepartie a également confirmé."
                         )
                       }
