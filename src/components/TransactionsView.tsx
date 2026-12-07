@@ -46,7 +46,6 @@ export default function TransactionsView({
   // Formulaire de preuve Crypto
   const [txid, setTxid] = useState("");
   const [network, setNetwork] = useState("TRC20");
-  const [recipientAddress, setRecipientAddress] = useState("");
 
   // Formulaire de preuve Start-up interne / Fiat
   const [reference, setReference] = useState("");
@@ -82,7 +81,6 @@ export default function TransactionsView({
       ? {
           txid,
           network,
-          recipientAddress,
           amountSent: Number(amountSent || tx.target_amount),
           note,
         }
@@ -363,6 +361,14 @@ export default function TransactionsView({
                                 Adresse : {selectedTx.buyer_transfer_proof.recipientAddress}
                               </p>
                               <p>Montant : {selectedTx.buyer_transfer_proof.amountSent}</p>
+                              <p className={selectedTx.buyer_transfer_proof.verification?.status === "verified" ? "text-emerald-300" : "text-amber-300"}>
+                                Vérification CORIS : {selectedTx.buyer_transfer_proof.verification?.status === "verified" ? "Confirmée sur blockchain" : selectedTx.buyer_transfer_proof.verification?.status === "rejected" ? "Refusée" : "En attente"}
+                              </p>
+                              {selectedTx.buyer_transfer_proof.verification?.reason && (
+                                <p className="text-[11px] text-slate-400">
+                                  {selectedTx.buyer_transfer_proof.verification.reason}
+                                </p>
+                              )}
                             </>
                           ) : (
                             <>
@@ -451,17 +457,12 @@ export default function TransactionsView({
                                   <p className="text-[11px] text-slate-400">
                                     CORIS reconnaît automatiquement les contrats autorisés. USDT est accepté sur TRC20 et BEP20 ; USDC uniquement sur BEP20 (version Binance-Peg).
                                   </p>
-                                  <input
-                                    type="text"
-                                    required
-                                    value={recipientAddress}
-                                    onChange={(e) => setRecipientAddress(e.target.value)}
-                                    placeholder="Adresse destinataire exacte"
-                                    className="rounded-lg border border-slate-700 bg-[#0B132B] px-3 py-2 text-xs text-white"
-                                  />
+                                  <p className="text-[11px] text-slate-400">
+                                    L'adresse de réception est reprise automatiquement depuis l'accord confirmé. Vérifiez-la dans les coordonnées du cédant avant d'envoyer.
+                                  </p>
                                   <input
                                     type="number"
-                                    step="0.01"
+                                    step="any"
                                     required
                                     value={amountSent}
                                     onChange={(e) => setAmountSent(e.target.value)}
