@@ -1049,31 +1049,1092 @@ export default async function corisHandler(req, res) {
         settings.intermediary_amount_threshold || 1000
       );
       const minTxThreshold = Number(settings.intermediary_min_tx_threshold || 3);
-      const triggers = [];
+      const recommendationReasons = [];
       if (Number(claimedOffer.available_amount) >= amountThreshold) {
-        triggers.push(`Montant >= ${amountThreshold} $`);
+        recommendationReasons.push(`Montant >= ${amountThreshold} import { createClient } from "@supabase/supabase-js";
+
+const UUID_RE =
+  /^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$/i;
+
+function isValidUuid(val) {
+  return typeof val === "string" && UUID_RE.test(val.trim());
+}
+
+export const TRANSACTION_STATUSES = [
+  "En attente d'acceptation",
+  "Accord confirmé",
+  "Transfert en cours",
+  "Preuve déposée",
+  "Réception confirmée",
+  "Vérification indépendante",
+  "Terminée",
+  "Litige ouvert",
+  "Annulée",
+];
+
+const DEFAULT_SETTINGS = {
+  id: "default",
+  intermediary_amount_threshold: 1000,
+  intermediary_min_tx_threshold: 3,
+  max_unverified_amount: 300,
+  require_independent_verification_crypto: true,
+  commissions_enabled: false,
+  commission_rate_percent: 0,
+  maintenance_mode: false,
+  updated_at: new Date().toISOString(),
+};
+
+const PUBLIC_PROFILE_COLUMNS =
+  "id, full_name, country, role, kyc_status, is_suspended, verified_tx_count, dispute_count, reports_count, suspicious_flags, created_at";
+
+const PUBLIC_OFFER_COLUMNS =
+  "id, creator_id, exchange_category, source_startup_id, available_amount, sought_asset_type, sought_startup_id, sought_fiat_currency, desired_amount, exchange_rate, country, terms, confirmed_transferable_internal, status, created_at, updated_at";
+
+const PUBLIC_INTERMEDIARY_COLUMNS =
+  "id, user_id, full_name, country, specialty, kyc_verified, status, max_recommended_amount, completed_interventions, created_at";
+
+function getSupabaseServerEnv() {
+  const url = process.env.SUPABASE_URL || "";
+  const anonKey = process.env.SUPABASE_ANON_KEY || "";
+  const serviceRoleKey = process.env.SUPABASE_SERVICE_ROLE_KEY || "";
+
+  const hasValidUrl = Boolean(url) && !url.includes("your-project.supabase.co");
+  const hasAnonKey = Boolean(anonKey) && anonKey !== "your-anon-key";
+  const hasServiceRoleKey =
+    Boolean(serviceRoleKey) && serviceRoleKey !== "your-service-role-key";
+
+  return {
+    url,
+    anonKey,
+    serviceRoleKey,
+    hasValidUrl,
+    hasAnonKey,
+    hasServiceRoleKey,
+    configured: hasValidUrl && hasAnonKey && hasServiceRoleKey,
+  };
+}
+
+function getSupabaseAdminClient() {
+  const env = getSupabaseServerEnv();
+  if (!env.hasValidUrl || !env.hasServiceRoleKey) return null;
+  return createClient(env.url, env.serviceRoleKey, {
+    auth: { autoRefreshToken: false, persistSession: false },
+  });
+}
+
+async function checkSupabaseSchemaReady(supabase) {
+  if (!supabase) return false;
+  try {
+    const { error } = await supabase
+      .from("coris_startups")
+      .select("id")
+      .limit(1);
+    return !error;
+  } catch {
+    return false;
+  }
+}
+
+// Empêche la saisie de mots de passe bancaires, clés privées ou seed phrases
+function containsForbiddenSecretPromptOrValue(text) {
+  if (!text || typeof text !== "string") return false;
+  const lower = text.toLowerCase();
+  const forbiddenPatterns = [
+    /\bseed\s*phrase\b/,
+    /\bphrase\s*secr[eè]te\b/,
+    /\bmn[eé]monique\b/,
+    /\bprivate\s*key\b/,
+    /\bcl[eé]\s*priv[eé]e\b/,
+    /\bmot\s*de\s*passe\s*bancaire\b/,
+    /\bcode\s*pin\b/,
+    /\bcvv\b/,
+  ];
+  return forbiddenPatterns.some((re) => re.test(lower));
+}
+
+export function computeReputation(profile) {
+  const created = profile?.created_at ? new Date(profile.created_at) : new Date();
+  const ageDays = Math.max(
+    0,
+    Math.floor((Date.now() - created.getTime()) / (1000 * 60 * 60 * 24))
+  );
+  const verifiedTx = Number(profile?.verified_tx_count || 0);
+  const disputes = Number(profile?.dispute_count || 0);
+  const reports = Number(profile?.reports_count || 0);
+  const flags = Number(profile?.suspicious_flags || 0);
+  const kycVerified = profile?.kyc_status === "verified";
+
+  let score = 40;
+  if (kycVerified) score += 20;
+  score += Math.min(25, verifiedTx * 4);
+  score += Math.min(15, Math.floor(ageDays / 7) * 3);
+  score -= disputes * 15;
+  score -= reports * 10;
+  score -= flags * 25;
+  score = Math.max(0, Math.min(100, score));
+
+  const warnings = [];
+  if (!kycVerified) warnings.push("Identité KYC non vérifiée");
+  if (ageDays < 7) warnings.push("Compte récent (< 7 jours)");
+  if (disputes > 0) warnings.push(`${disputes} litige(s) enregistré(s)`);
+  if (reports > 0) warnings.push(`${reports} signalement(s)`);
+  if (flags > 0) warnings.push("Activité marquée à surveiller");
+
+  let tier = "Nouveau membre";
+  if (flags > 0 || disputes >= 2) {
+    tier = "Sous vigilance";
+  } else if (
+    kycVerified &&
+    ageDays >= 14 &&
+    verifiedTx >= 5 &&
+    disputes === 0 &&
+    reports === 0 &&
+    flags === 0
+  ) {
+    tier = "Fiabilité confirmée";
+  } else if (kycVerified && verifiedTx >= 2 && disputes === 0) {
+    tier = "Profil vérifié";
+  } else if (verifiedTx >= 1) {
+    tier = "Actif (vérification requise)";
+  }
+
+  return {
+    score,
+    tier,
+    account_age_days: ageDays,
+    verified_tx_count: verifiedTx,
+    dispute_count: disputes,
+    reports_count: reports,
+    suspicious_flags: flags,
+    kyc_verified: kycVerified,
+    warnings,
+  };
+}
+
+// Projection publique stricte : jamais d'email, téléphone, ni référence KYC
+function sanitizePublicProfile(profile) {
+  if (!profile) return null;
+  return {
+    id: profile.id,
+    full_name: profile.full_name,
+    country: profile.country,
+    role: profile.role,
+    kyc_status: profile.kyc_status,
+    is_suspended: Boolean(profile.is_suspended),
+    created_at: profile.created_at,
+    reputation: computeReputation(profile),
+  };
+}
+
+function isAdminUser(user) {
+  return Boolean(
+    user &&
+      !user.is_suspended &&
+      (user.role === "admin" || user.role === "super_admin")
+  );
+}
+
+async function getPlatformSettings(supabase) {
+  const { data } = await supabase
+    .from("coris_platform_settings")
+    .select("*")
+    .eq("id", "default")
+    .maybeSingle();
+  return data || DEFAULT_SETTINGS;
+}
+
+async function appendAuditLog(
+  supabase,
+  { actorId, actorEmail, action, targetTable, targetId, metadata }
+) {
+  try {
+    await supabase.from("coris_audit_logs").insert([
+      {
+        actor_id: actorId || null,
+        actor_email: actorEmail || "",
+        action,
+        target_table: targetTable,
+        target_id: String(targetId || ""),
+        metadata: metadata || {},
+      },
+    ]);
+  } catch (err) {
+    console.warn("[CORIS Audit] Log insert warning:", err?.message);
+  }
+}
+
+// Vérification stricte du JWT Supabase côté serveur uniquement
+async function resolveSupabaseCaller(req, supabase) {
+  const authHeader = req.headers.authorization || "";
+  const token = authHeader.startsWith("Bearer ") ? authHeader.slice(7).trim() : "";
+  if (!token) return null;
+
+  const { data, error } = await supabase.auth.getUser(token);
+  if (error || !data?.user) return null;
+  const sbUser = data.user;
+
+  const { data: existingProfile, error: profErr } = await supabase
+    .from("coris_profiles")
+    .select("*")
+    .eq("id", sbUser.id)
+    .maybeSingle();
+
+  if (profErr) {
+    console.warn("[CORIS Auth] Profile fetch warning:", profErr.message);
+    return null;
+  }
+
+  if (existingProfile) {
+    return existingProfile;
+  }
+
+  // Bootstrap sécurisé du profil lors de la première connexion Supabase Auth
+  let roleToAssign = "member";
+  const bootstrapEmail = (process.env.CORIS_BOOTSTRAP_ADMIN_EMAIL || "")
+    .trim()
+    .toLowerCase();
+  if (bootstrapEmail && sbUser.email?.toLowerCase() === bootstrapEmail) {
+    const { count } = await supabase
+      .from("coris_profiles")
+      .select("id", { count: "exact", head: true })
+      .in("role", ["admin", "super_admin"]);
+    if (count === 0) {
+      roleToAssign = "super_admin";
+    }
+  }
+
+  const newProfile = {
+    id: sbUser.id,
+    email: sbUser.email || "",
+    full_name:
+      sbUser.user_metadata?.full_name ||
+      (sbUser.email ? sbUser.email.split("@")[0] : "Investisseur"),
+    country: sbUser.user_metadata?.country || "Côte d'Ivoire",
+    phone: sbUser.user_metadata?.phone || "",
+    role: roleToAssign,
+    kyc_status: "unverified",
+  };
+
+  const { data: inserted, error: insErr } = await supabase
+    .from("coris_profiles")
+    .insert([newProfile])
+    .select("*")
+    .single();
+
+  if (insErr) {
+    // Gestion de concurrence si deux requêtes simultanées créent le profil
+    const { data: retry } = await supabase
+      .from("coris_profiles")
+      .select("*")
+      .eq("id", sbUser.id)
+      .maybeSingle();
+    return retry || null;
+  }
+
+  await appendAuditLog(supabase, {
+    actorId: inserted.id,
+    actorEmail: inserted.email,
+    action: roleToAssign === "super_admin" ? "BOOTSTRAP_ADMIN_PROFILE" : "CREATE_PROFILE",
+    targetTable: "coris_profiles",
+    targetId: inserted.id,
+    metadata: { country: inserted.country },
+  });
+
+  return inserted;
+}
+
+function redactTransactionForViewer(
+  tx,
+  viewer,
+  profilesMap,
+  startupsMap,
+  intermediariesMap
+) {
+  const isSeller = viewer && tx.seller_id === viewer.id;
+  const isBuyer = viewer && tx.buyer_id === viewer.id;
+  const isAdmin = isAdminUser(viewer);
+  const intermediary = tx.intermediary_id
+    ? intermediariesMap.get(tx.intermediary_id) || null
+    : null;
+  const isAssignedIntermediary =
+    viewer && intermediary && intermediary.user_id === viewer.id;
+
+  const termsMutuallyConfirmed =
+    Boolean(tx.seller_confirmed_terms) && Boolean(tx.buyer_confirmed_terms);
+
+  const canSeePrivateDetails =
+    termsMutuallyConfirmed &&
+    (isSeller || isBuyer || isAdmin || isAssignedIntermediary);
+
+  const sellerProfile = profilesMap.get(tx.seller_id) || null;
+  const buyerProfile = profilesMap.get(tx.buyer_id) || null;
+  const sourceStartup = startupsMap.get(tx.source_startup_id) || null;
+
+  return {
+    id: tx.id,
+    offer_id: tx.offer_id,
+    seller_id: tx.seller_id,
+    buyer_id: tx.buyer_id,
+    seller_profile: sanitizePublicProfile(sellerProfile),
+    buyer_profile: sanitizePublicProfile(buyerProfile),
+    intermediary_id: tx.intermediary_id || null,
+    intermediary: intermediary
+      ? {
+          id: intermediary.id,
+          user_id: intermediary.user_id,
+          full_name: intermediary.full_name,
+          country: intermediary.country,
+          specialty: intermediary.specialty,
+          kyc_verified: intermediary.kyc_verified,
+          status: intermediary.status,
+          max_recommended_amount: Number(intermediary.max_recommended_amount || 0),
+          completed_interventions: Number(intermediary.completed_interventions || 0),
+          created_at: intermediary.created_at,
+        }
+      : null,
+    intermediary_required: Boolean(tx.intermediary_required),
+    intermediary_trigger_reason: tx.intermediary_trigger_reason || "",
+    intermediary_acknowledged_side: tx.intermediary_acknowledged_side || null,
+    exchange_category: tx.exchange_category,
+    source_startup_id: tx.source_startup_id,
+    source_startup_name: sourceStartup?.name || "Start-up",
+    source_amount: Number(tx.source_amount),
+    target_asset: tx.target_asset,
+    target_amount: Number(tx.target_amount),
+    status: tx.status,
+    seller_confirmed_terms: Boolean(tx.seller_confirmed_terms),
+    buyer_confirmed_terms: Boolean(tx.buyer_confirmed_terms),
+    private_space_unlocked: termsMutuallyConfirmed,
+    seller_receiving_details: canSeePrivateDetails
+      ? tx.seller_receiving_details || {}
+      : null,
+    buyer_receiving_details: canSeePrivateDetails
+      ? tx.buyer_receiving_details || {}
+      : null,
+    seller_transfer_proof: tx.seller_transfer_proof || null,
+    buyer_transfer_proof: tx.buyer_transfer_proof || null,
+    seller_received_confirmed: Boolean(tx.seller_received_confirmed),
+    buyer_received_confirmed: Boolean(tx.buyer_received_confirmed),
+    commission_rate_applied: Number(tx.commission_rate_applied || 0),
+    commission_amount: Number(tx.commission_amount || 0),
+    created_at: tx.created_at,
+    updated_at: tx.updated_at,
+  };
+}
+
+async function hydrateTransaction(supabase, tx, viewer) {
+  const profileIds = [tx.seller_id, tx.buyer_id].filter(Boolean);
+  const [{ data: profs }, { data: startups }, { data: inters }] =
+    await Promise.all([
+      supabase
+        .from("coris_profiles")
+        .select(PUBLIC_PROFILE_COLUMNS)
+        .in("id", profileIds),
+      supabase
+        .from("coris_startups")
+        .select("id, name, slug, recipient_identifier_label"),
+      tx.intermediary_id
+        ? supabase
+            .from("coris_intermediaries")
+            .select(PUBLIC_INTERMEDIARY_COLUMNS)
+            .eq("id", tx.intermediary_id)
+        : Promise.resolve({ data: [] }),
+    ]);
+
+  const profilesMap = new Map((profs || []).map((p) => [p.id, p]));
+  const startupsMap = new Map((startups || []).map((s) => [s.id, s]));
+  const intermediariesMap = new Map((inters || []).map((i) => [i.id, i]));
+  return redactTransactionForViewer(
+    tx,
+    viewer,
+    profilesMap,
+    startupsMap,
+    intermediariesMap
+  );
+}
+
+export default async function corisHandler(req, res) {
+  res.setHeader("Content-Type", "application/json");
+  res.setHeader("Cache-Control", "no-store");
+
+  const subPath =
+    (req.path || req.url || "").replace(/^\/api\/coris/, "").split("?")[0] || "/";
+  const method = req.method.toUpperCase();
+
+  const env = getSupabaseServerEnv();
+  const supabase = getSupabaseAdminClient();
+  const schemaReady = await checkSupabaseSchemaReady(supabase);
+
+  // -------------------------------------------------------------------------
+  // 1. CONFIGURATION PUBLIQUE (jamais de SUPABASE_SERVICE_ROLE_KEY exposée)
+  // -------------------------------------------------------------------------
+  if (method === "GET" && subPath === "/config") {
+    let settings = DEFAULT_SETTINGS;
+    if (supabase && schemaReady) {
+      settings = await getPlatformSettings(supabase);
+    }
+    return res.status(200).json({
+      platformName: "CORIS REACTOR",
+      signature: "Connecter les investisseurs. Faciliter les échanges.",
+      supabaseConfigured: env.configured,
+      supabaseUrl: env.hasValidUrl ? env.url : null,
+      supabaseAnonKey: env.hasAnonKey ? env.anonKey : null,
+      supabaseSchemaReady: schemaReady,
+      authMode: "supabase",
+      transactionStatuses: TRANSACTION_STATUSES,
+      settings: {
+        intermediary_amount_threshold: Number(settings.intermediary_amount_threshold),
+        intermediary_min_tx_threshold: Number(settings.intermediary_min_tx_threshold),
+        max_unverified_amount: Number(settings.max_unverified_amount),
+        require_independent_verification_crypto: Boolean(
+          settings.require_independent_verification_crypto
+        ),
+        commissions_enabled: Boolean(settings.commissions_enabled),
+        commission_rate_percent: Number(settings.commission_rate_percent || 0),
+        maintenance_mode: Boolean(settings.maintenance_mode),
+      },
+    });
+  }
+
+  // Exiger Supabase configuré et tables migrées pour toutes les routes CORIS
+  if (!supabase || !env.configured) {
+    return res.status(503).json({
+      error:
+        "Configuration serveur Supabase incomplète. Vérifiez SUPABASE_URL, SUPABASE_ANON_KEY et SUPABASE_SERVICE_ROLE_KEY dans les variables d'environnement serveur.",
+    });
+  }
+  if (!schemaReady) {
+    return res.status(503).json({
+      error:
+        "Tables Supabase CORIS REACTOR non initialisées. Appliquez la migration SQL coris_* sur votre projet Supabase.",
+    });
+  }
+
+  // -------------------------------------------------------------------------
+  // 2. ROUTES PUBLIQUES DE LECTURE (avec filtrage strict des données sensibles)
+  // -------------------------------------------------------------------------
+  const currentUser = await resolveSupabaseCaller(req, supabase);
+
+  if (method === "GET" && subPath === "/startups") {
+    const { data, error } = await supabase
+      .from("coris_startups")
+      .select("*")
+      .eq("is_active", true)
+      .order("created_at", { ascending: true });
+    if (error) return res.status(500).json({ error: error.message });
+    return res.status(200).json({ startups: data || [] });
+  }
+
+  if (method === "GET" && subPath === "/intermediaries") {
+    const [interRes, settings] = await Promise.all([
+      supabase
+        .from("coris_intermediaries")
+        .select(PUBLIC_INTERMEDIARY_COLUMNS)
+        .eq("status", "active")
+        .order("completed_interventions", { ascending: false }),
+      getPlatformSettings(supabase),
+    ]);
+    if (interRes.error) {
+      return res.status(500).json({ error: interRes.error.message });
+    }
+    return res.status(200).json({
+      intermediaries: interRes.data || [],
+      thresholds: {
+        amount_threshold: Number(settings.intermediary_amount_threshold),
+        min_tx_threshold: Number(settings.intermediary_min_tx_threshold),
+      },
+    });
+  }
+
+  if (method === "GET" && subPath === "/offers") {
+    const { category, sourceStartupId, soughtAssetType, country } = req.query || {};
+    let query = supabase
+      .from("coris_offers")
+      .select(PUBLIC_OFFER_COLUMNS)
+      .eq("status", "active")
+      .order("created_at", { ascending: false });
+
+    if (category) query = query.eq("exchange_category", String(category));
+    if (sourceStartupId)
+      query = query.eq("source_startup_id", String(sourceStartupId));
+    if (soughtAssetType)
+      query = query.eq("sought_asset_type", String(soughtAssetType));
+    if (country) query = query.ilike("country", String(country));
+
+    const { data: offersData, error: offersErr } = await query;
+    if (offersErr) return res.status(500).json({ error: offersErr.message });
+
+    const creatorIds = [...new Set((offersData || []).map((o) => o.creator_id))];
+    const [{ data: creators }, { data: startups }] = await Promise.all([
+      creatorIds.length > 0
+        ? supabase
+            .from("coris_profiles")
+            .select(PUBLIC_PROFILE_COLUMNS)
+            .in("id", creatorIds)
+        : Promise.resolve({ data: [] }),
+      supabase.from("coris_startups").select("*"),
+    ]);
+
+    const creatorsMap = new Map((creators || []).map((c) => [c.id, c]));
+    const startupsMap = new Map((startups || []).map((s) => [s.id, s]));
+
+    // Aucun email, téléphone, KYC ni private_receiving_details sur les annonces publiques
+    const publicOffers = (offersData || []).map((o) => ({
+      id: o.id,
+      creator_id: o.creator_id,
+      creator: sanitizePublicProfile(creatorsMap.get(o.creator_id)),
+      exchange_category: o.exchange_category,
+      source_startup_id: o.source_startup_id,
+      source_startup: startupsMap.get(o.source_startup_id) || null,
+      available_amount: Number(o.available_amount),
+      sought_asset_type: o.sought_asset_type,
+      sought_startup_id: o.sought_startup_id || null,
+      sought_startup: o.sought_startup_id
+        ? startupsMap.get(o.sought_startup_id) || null
+        : null,
+      sought_fiat_currency: o.sought_fiat_currency || "",
+      desired_amount: Number(o.desired_amount),
+      exchange_rate: o.exchange_rate,
+      country: o.country,
+      terms: o.terms,
+      confirmed_transferable_internal: Boolean(o.confirmed_transferable_internal),
+      status: o.status,
+      created_at: o.created_at,
+      is_mine: Boolean(currentUser && o.creator_id === currentUser.id),
+    }));
+
+    return res.status(200).json({ offers: publicOffers });
+  }
+
+  if (method === "GET" && subPath === "/dashboard-summary") {
+    const [stCount, offCount, txCount, intCount, settings] = await Promise.all([
+      supabase
+        .from("coris_startups")
+        .select("id", { count: "exact", head: true })
+        .eq("is_active", true),
+      supabase
+        .from("coris_offers")
+        .select("id", { count: "exact", head: true })
+        .eq("status", "active"),
+      supabase
+        .from("coris_transactions")
+        .select("id", { count: "exact", head: true })
+        .eq("status", "Terminée"),
+      supabase
+        .from("coris_intermediaries")
+        .select("id", { count: "exact", head: true })
+        .eq("status", "active"),
+      getPlatformSettings(supabase),
+    ]);
+
+    return res.status(200).json({
+      activeStartupsCount: stCount.count || 0,
+      activeOffersCount: offCount.count || 0,
+      completedTransactionsCount: txCount.count || 0,
+      activeIntermediariesCount: intCount.count || 0,
+      commissionsEnabled: Boolean(settings.commissions_enabled),
+      commissionRatePercent: Number(settings.commission_rate_percent || 0),
+    });
+  }
+
+  // -------------------------------------------------------------------------
+  // 3. AUTHENTIFICATION & PROFIL UTILISATEUR (JWT Supabase vérifié)
+  // -------------------------------------------------------------------------
+  if (!currentUser) {
+    return res.status(401).json({
+      error: "Authentification Supabase valide requise.",
+    });
+  }
+
+  if (method === "GET" && subPath === "/auth/me") {
+    return res.status(200).json({
+      user: {
+        ...currentUser,
+        reputation: computeReputation(currentUser),
+      },
+    });
+  }
+
+  if (currentUser.is_suspended) {
+    return res.status(403).json({
+      error: "Ce compte est actuellement suspendu par l'administration.",
+    });
+  }
+
+  if (method === "PATCH" && subPath === "/profile") {
+    // Liste blanche stricte : impossible de modifier role, kyc_status, verified_tx_count, is_suspended
+    const { full_name, country, phone } = req.body || {};
+    const updates = { updated_at: new Date().toISOString() };
+    if (full_name && String(full_name).trim()) {
+      updates.full_name = String(full_name).trim();
+    }
+    if (country && String(country).trim()) {
+      updates.country = String(country).trim();
+    }
+    if (phone !== undefined) {
+      updates.phone = String(phone).trim();
+    }
+
+    const { data, error } = await supabase
+      .from("coris_profiles")
+      .update(updates)
+      .eq("id", currentUser.id)
+      .select("*")
+      .single();
+
+    if (error) return res.status(500).json({ error: error.message });
+    return res.status(200).json({
+      user: { ...data, reputation: computeReputation(data) },
+    });
+  }
+
+  if (method === "POST" && subPath === "/profile/kyc") {
+    if (currentUser.kyc_status === "verified") {
+      return res.status(400).json({ error: "Identité déjà vérifiée." });
+    }
+    const { documentType, documentRef, country } = req.body || {};
+    if (!documentType || !documentRef) {
+      return res.status(400).json({
+        error: "Type de document et référence requis pour la vérification.",
+      });
+    }
+    const updates = {
+      kyc_status: "pending",
+      kyc_document_ref: `${String(documentType).trim()}: ${String(documentRef).trim()}`,
+      kyc_submitted_at: new Date().toISOString(),
+      updated_at: new Date().toISOString(),
+    };
+    if (country && String(country).trim()) {
+      updates.country = String(country).trim();
+    }
+
+    const { data, error } = await supabase
+      .from("coris_profiles")
+      .update(updates)
+      .eq("id", currentUser.id)
+      .neq("kyc_status", "verified")
+      .select("*")
+      .single();
+
+    if (error) return res.status(500).json({ error: error.message });
+
+    await appendAuditLog(supabase, {
+      actorId: currentUser.id,
+      actorEmail: currentUser.email,
+      action: "SUBMIT_KYC",
+      targetTable: "coris_profiles",
+      targetId: currentUser.id,
+      metadata: { documentType: String(documentType).trim() },
+    });
+
+    return res.status(200).json({
+      user: { ...data, reputation: computeReputation(data) },
+    });
+  }
+
+  // -------------------------------------------------------------------------
+  // 4. MES OFFRES & PUBLICATION (règles métier strictes)
+  // -------------------------------------------------------------------------
+  if (method === "GET" && subPath === "/my-offers") {
+    const [{ data: mine, error }, { data: startups }] = await Promise.all([
+      supabase
+        .from("coris_offers")
+        .select(PUBLIC_OFFER_COLUMNS)
+        .eq("creator_id", currentUser.id)
+        .order("created_at", { ascending: false }),
+      supabase.from("coris_startups").select("*"),
+    ]);
+    if (error) return res.status(500).json({ error: error.message });
+    const startupsMap = new Map((startups || []).map((s) => [s.id, s]));
+
+    return res.status(200).json({
+      offers: (mine || []).map((o) => ({
+        ...o,
+        available_amount: Number(o.available_amount),
+        desired_amount: Number(o.desired_amount),
+        source_startup: startupsMap.get(o.source_startup_id) || null,
+        sought_startup: o.sought_startup_id
+          ? startupsMap.get(o.sought_startup_id) || null
+          : null,
+      })),
+    });
+  }
+
+  if (method === "POST" && subPath === "/offers") {
+    const {
+      exchange_category,
+      source_startup_id,
+      available_amount,
+      sought_asset_type,
+      sought_startup_id,
+      sought_fiat_currency,
+      desired_amount,
+      exchange_rate,
+      country,
+      terms,
+      confirmed_transferable_internal,
+      private_receiving_details,
+    } = req.body || {};
+
+    if (confirmed_transferable_internal !== true) {
+      return res.status(400).json({
+        error:
+          "Confirmation obligatoire : attestez qu'il s'agit de crédits internes transférables et non d'une recharge externe USDT/USDC.",
+      });
+    }
+
+    if (
+      exchange_category !== "internal_to_internal" &&
+      exchange_category !== "internal_to_external"
+    ) {
+      return res.status(400).json({
+        error:
+          "Catégorie invalide. Seuls Crédit interne ↔ Crédit interne et Crédit interne ↔ Liquidité externe sont autorisés.",
+      });
+    }
+
+    const [{ data: sourceStartup }, settings] = await Promise.all([
+      supabase
+        .from("coris_startups")
+        .select("*")
+        .eq("id", String(source_startup_id || ""))
+        .eq("is_active", true)
+        .maybeSingle(),
+      getPlatformSettings(supabase),
+    ]);
+
+    if (!sourceStartup || !sourceStartup.allows_internal_p2p) {
+      return res.status(400).json({
+        error: "Start-up source invalide ou non éligible au P2P interne.",
+      });
+    }
+
+    const availNum = Number(available_amount);
+    const desiredNum = Number(desired_amount);
+    if (
+      !Number.isFinite(availNum) ||
+      availNum <= 0 ||
+      !Number.isFinite(desiredNum) ||
+      desiredNum <= 0
+    ) {
+      return res.status(400).json({
+        error: "Les montants doivent être strictement positifs.",
+      });
+    }
+
+    if (
+      currentUser.kyc_status !== "verified" &&
+      availNum > Number(settings.max_unverified_amount || 300)
+    ) {
+      return res.status(400).json({
+        error: `Compte non vérifié KYC : le montant maximum par offre est limité à ${settings.max_unverified_amount} $.`,
+      });
+    }
+
+    if (exchange_category === "internal_to_internal") {
+      if (sought_asset_type !== "STARTUP" || !sought_startup_id) {
+        return res.status(400).json({
+          error:
+            "Sélectionnez la start-up recherchée pour un échange Crédit interne ↔ Crédit interne.",
+        });
+      }
+      if (sought_startup_id === source_startup_id) {
+        return res.status(400).json({
+          error: "La start-up recherchée doit être différente de la start-up source.",
+        });
+      }
+      const { data: soughtStartup } = await supabase
+        .from("coris_startups")
+        .select("id")
+        .eq("id", String(sought_startup_id))
+        .eq("is_active", true)
+        .maybeSingle();
+      if (!soughtStartup) {
+        return res.status(400).json({ error: "Start-up cible introuvable." });
+      }
+    } else {
+      if (!["USDT", "USDC", "FIAT"].includes(sought_asset_type)) {
+        return res.status(400).json({
+          error:
+            "Liquidité externe autorisée uniquement en USDT, USDC ou Monnaie fiat.",
+        });
+      }
+      if (sought_asset_type === "FIAT" && !sought_fiat_currency) {
+        return res.status(400).json({
+          error: "Précisez la devise fiat souhaitée.",
+        });
+      }
+    }
+
+    const detailsStr = JSON.stringify(private_receiving_details || {});
+    if (
+      containsForbiddenSecretPromptOrValue(terms) ||
+      containsForbiddenSecretPromptOrValue(detailsStr)
+    ) {
+      return res.status(400).json({
+        error:
+          "Sécurité : ne saisissez jamais de mot de passe bancaire, clé privée ou seed phrase.",
+      });
+    }
+
+    if (!private_receiving_details || !private_receiving_details.receiving_target) {
+      return res.status(400).json({
+        error:
+          "Veuillez renseigner vos coordonnées de réception. Elles restent masquées jusqu'à confirmation mutuelle.",
+      });
+    }
+
+    const insertPayload = {
+      creator_id: currentUser.id,
+      exchange_category,
+      source_startup_id,
+      available_amount: availNum,
+      sought_asset_type:
+        exchange_category === "internal_to_internal" ? "STARTUP" : sought_asset_type,
+      sought_startup_id:
+        exchange_category === "internal_to_internal" ? sought_startup_id : null,
+      sought_fiat_currency:
+        sought_asset_type === "FIAT" ? String(sought_fiat_currency || "FCFA XOF") : "",
+      desired_amount: desiredNum,
+      exchange_rate:
+        String(exchange_rate || "").trim() ||
+        `1 ${sourceStartup.name} = ${(desiredNum / availNum).toFixed(4)}`,
+      country: String(country || currentUser.country || "Côte d'Ivoire").trim(),
+      terms: String(terms || "").trim(),
+      confirmed_transferable_internal: true,
+      private_receiving_details: {
+        receiving_target: String(private_receiving_details.receiving_target).trim(),
+        network_or_channel: String(
+          private_receiving_details.network_or_channel || ""
+        ).trim(),
+        note: String(private_receiving_details.note || "").trim(),
+      },
+      status: "active",
+    };
+
+    const { data: createdOffer, error: insErr } = await supabase
+      .from("coris_offers")
+      .insert([insertPayload])
+      .select(PUBLIC_OFFER_COLUMNS)
+      .single();
+
+    if (insErr) return res.status(500).json({ error: insErr.message });
+
+    await appendAuditLog(supabase, {
+      actorId: currentUser.id,
+      actorEmail: currentUser.email,
+      action: "CREATE_OFFER",
+      targetTable: "coris_offers",
+      targetId: createdOffer.id,
+      metadata: {
+        exchange_category,
+        source_startup: sourceStartup.name,
+        available_amount: availNum,
+        sought_asset_type: insertPayload.sought_asset_type,
+      },
+    });
+
+    return res.status(201).json({ offer: createdOffer });
+  }
+
+  if (method === "PATCH" && subPath.match(/^\/offers\/[^/]+$/)) {
+    const offerId = subPath.split("/")[2];
+    if (!isValidUuid(offerId)) {
+      return res.status(400).json({ error: "Identifiant d'offre invalide." });
+    }
+    const { status } = req.body || {};
+    if (!status || !["active", "paused", "closed"].includes(status)) {
+      return res.status(400).json({ error: "Statut d'offre invalide." });
+    }
+
+    // Contrôle atomique : le créateur ne peut modifier que ses offres non 'matched'/'flagged'/'closed'
+    const { data: updatedOffer, error } = await supabase
+      .from("coris_offers")
+      .update({ status, updated_at: new Date().toISOString() })
+      .eq("id", offerId)
+      .eq("creator_id", currentUser.id)
+      .in("status", ["active", "paused"])
+      .select(PUBLIC_OFFER_COLUMNS)
+      .maybeSingle();
+
+    if (error) return res.status(500).json({ error: error.message });
+    if (!updatedOffer) {
+      return res.status(404).json({
+        error: "Offre introuvable, verrouillée sur une transaction, ou accès refusé.",
+      });
+    }
+    return res.status(200).json({ offer: updatedOffer });
+  }
+
+  // -------------------------------------------------------------------------
+  // 5. TRANSACTIONS P2P : OPÉRATIONS ATOMIQUES & CONTRÔLES SERVEUR
+  // -------------------------------------------------------------------------
+  if (method === "GET" && subPath === "/transactions") {
+    let query = supabase
+      .from("coris_transactions")
+      .select("*")
+      .order("updated_at", { ascending: false });
+
+    if (!isAdminUser(currentUser)) {
+      const { data: myInter } = await supabase
+        .from("coris_intermediaries")
+        .select("id")
+        .eq("user_id", currentUser.id)
+        .maybeSingle();
+
+      if (myInter?.id) {
+        query = query.or(
+          `seller_id.eq.${currentUser.id},buyer_id.eq.${currentUser.id},intermediary_id.eq.${myInter.id}`
+        );
+      } else {
+        query = query.or(
+          `seller_id.eq.${currentUser.id},buyer_id.eq.${currentUser.id}`
+        );
+      }
+    }
+
+    const { data: txList, error } = await query;
+    if (error) return res.status(500).json({ error: error.message });
+
+    const profileIds = [
+      ...new Set((txList || []).flatMap((t) => [t.seller_id, t.buyer_id])),
+    ];
+    const [{ data: profs }, { data: startups }, { data: inters }] =
+      await Promise.all([
+        profileIds.length > 0
+          ? supabase
+              .from("coris_profiles")
+              .select(PUBLIC_PROFILE_COLUMNS)
+              .in("id", profileIds)
+          : Promise.resolve({ data: [] }),
+        supabase.from("coris_startups").select("id, name, slug"),
+        supabase.from("coris_intermediaries").select(PUBLIC_INTERMEDIARY_COLUMNS),
+      ]);
+
+    const profilesMap = new Map((profs || []).map((p) => [p.id, p]));
+    const startupsMap = new Map((startups || []).map((s) => [s.id, s]));
+    const intermediariesMap = new Map((inters || []).map((i) => [i.id, i]));
+
+    return res.status(200).json({
+      transactions: (txList || []).map((t) =>
+        redactTransactionForViewer(
+          t,
+          currentUser,
+          profilesMap,
+          startupsMap,
+          intermediariesMap
+        )
+      ),
+    });
+  }
+
+  if (method === "POST" && subPath === "/transactions") {
+    const { offer_id, buyer_receiving_target, buyer_receiving_note } = req.body || {};
+    if (!offer_id) {
+      return res.status(400).json({ error: "Identifiant d'offre requis." });
+    }
+    if (!buyer_receiving_target || !String(buyer_receiving_target).trim()) {
+      return res.status(400).json({
+        error:
+          "Renseignez votre identifiant de réception pour recevoir les crédits internes.",
+      });
+    }
+    if (containsForbiddenSecretPromptOrValue(buyer_receiving_target)) {
+      return res.status(400).json({
+        error: "Ne saisissez jamais de mot de passe ou clé privée.",
+      });
+    }
+
+    // Verrouillage atomique de l'offre : status 'active' -> 'matched' uniquement si créateur != acheteur
+    const now = new Date().toISOString();
+    const { data: claimedOffer, error: claimErr } = await supabase
+      .from("coris_offers")
+      .update({ status: "matched", updated_at: now })
+      .eq("id", String(offer_id))
+      .eq("status", "active")
+      .neq("creator_id", currentUser.id)
+      .select("*")
+      .maybeSingle();
+
+    if (claimErr) return res.status(500).json({ error: claimErr.message });
+    if (!claimedOffer) {
+      return res.status(409).json({
+        error:
+          "Offre introuvable, déjà réservée par un autre membre, ou vous en êtes l'auteur.",
+      });
+    }
+
+    try {
+      const [
+        { data: seller },
+        { data: sourceStartup },
+        { data: soughtStartup },
+        { data: activeIntermediaries },
+        settings,
+      ] = await Promise.all([
+        supabase
+          .from("coris_profiles")
+          .select(PUBLIC_PROFILE_COLUMNS)
+          .eq("id", claimedOffer.creator_id)
+          .single(),
+        supabase
+          .from("coris_startups")
+          .select("id, name, recipient_identifier_label")
+          .eq("id", claimedOffer.source_startup_id)
+          .single(),
+        claimedOffer.sought_startup_id
+          ? supabase
+              .from("coris_startups")
+              .select("id, name")
+              .eq("id", claimedOffer.sought_startup_id)
+              .single()
+          : Promise.resolve({ data: null }),
+        supabase
+          .from("coris_intermediaries")
+          .select(PUBLIC_INTERMEDIARY_COLUMNS)
+          .eq("status", "active")
+          .eq("kyc_verified", true)
+          .limit(1),
+        getPlatformSettings(supabase),
+      ]);
+
+);
       }
       if (
         Number(seller?.verified_tx_count || 0) < minTxThreshold ||
         Number(currentUser.verified_tx_count || 0) < minTxThreshold
       ) {
-        triggers.push(
-          `Historique inférieur à ${minTxThreshold} transactions vérifiées`
+        recommendationReasons.push(
+          `Historique inférieur à ${minTxThreshold} échanges vérifiés`
         );
       }
       if (
         Number(seller?.suspicious_flags || 0) > 0 ||
         Number(currentUser.suspicious_flags || 0) > 0 ||
-        Number(seller?.dispute_count || 0) > 0
+        Number(seller?.dispute_count || 0) > 0 ||
+        Number(currentUser.dispute_count || 0) > 0
       ) {
-        triggers.push("Vigilance de risque détectée");
+        recommendationReasons.push("Vigilance de risque détectée");
       }
 
-      const intermediaryRequired = triggers.length > 0;
+      // L'accompagnement humain est toujours demandé explicitement par le membre.
+      // CORIS ne reçoit, ne conserve et ne transfère aucun fonds.
+      const intermediaryRequested = req.body?.request_intermediary === true;
+      const sameCountry = seller?.country && seller.country === currentUser.country;
       const activeIntermediary =
-        intermediaryRequired && activeIntermediaries?.[0]
-          ? activeIntermediaries[0]
+        intermediaryRequested && sameCountry
+          ? (activeIntermediaries || []).find(
+              (item) => item.country === seller.country
+            ) || null
           : null;
+      const intermediaryRequired = intermediaryRequested;
+      const intermediaryReason = [
+        ...recommendationReasons,
+        ...(intermediaryRequested ? ["Accompagnement demandé par les membres"] : []),
+        ...(intermediaryRequested && !sameCountry
+          ? ["Aucun représentant affectable : les participants ne sont pas dans le même pays"]
+          : []),
+      ].join(" · ");
 
       const commissionRate = settings.commissions_enabled
         ? Number(settings.commission_rate_percent || 0)
@@ -1098,7 +2159,7 @@ export default async function corisHandler(req, res) {
             buyer_id: currentUser.id,
             intermediary_id: activeIntermediary?.id || null,
             intermediary_required: intermediaryRequired,
-            intermediary_trigger_reason: triggers.join(" · "),
+            intermediary_trigger_reason: intermediaryReason,
             intermediary_acknowledged_side: null,
             exchange_category: claimedOffer.exchange_category,
             source_startup_id: claimedOffer.source_startup_id,
@@ -1156,6 +2217,8 @@ export default async function corisHandler(req, res) {
         metadata: {
           offer_id: claimedOffer.id,
           intermediary_required: intermediaryRequired,
+          intermediary_requested: intermediaryRequested,
+          recommendation_reasons: recommendationReasons,
         },
       });
 
