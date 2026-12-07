@@ -34,6 +34,7 @@ export default function MarketplaceView({
   const [receivingTarget, setReceivingTarget] = useState("");
   const [receivingNote, setReceivingNote] = useState("");
   const [requestIntermediary, setRequestIntermediary] = useState(false);
+  const [transactionMode, setTransactionMode] = useState<"direct" | "escrow">("direct");
   const [submitting, setSubmitting] = useState(false);
 
   const filtered = offers.filter((o) => {
@@ -60,12 +61,14 @@ export default function MarketplaceView({
           buyer_receiving_target: receivingTarget,
           buyer_receiving_note: receivingNote,
           request_intermediary: requestIntermediary,
+          transaction_mode: transactionMode,
         }),
       });
       setSelectedOffer(null);
       setReceivingTarget("");
       setReceivingNote("");
       setRequestIntermediary(false);
+      setTransactionMode("direct");
       onNotify(
         "Demande d'échange créée. La transaction attend la confirmation mutuelle des conditions.",
         "success"
@@ -339,6 +342,47 @@ export default function MarketplaceView({
                   placeholder="Précisez votre disponibilité ou canal de transfert..."
                   className="w-full rounded-lg border border-slate-700 bg-[#070D1D] px-3 py-2 text-sm text-white placeholder-slate-500 focus:border-[#D4AF37] focus:outline-none"
                 />
+              </div>
+
+              <div className="space-y-2 rounded-lg border border-[#D4AF37]/30 bg-[#070D1D] p-3">
+                <p className="text-xs font-semibold text-white">Mode de transaction</p>
+                <label className="flex cursor-pointer items-start gap-2 text-xs text-slate-200">
+                  <input
+                    type="radio"
+                    name="transactionMode"
+                    value="direct"
+                    checked={transactionMode === "direct"}
+                    onChange={() => setTransactionMode("direct")}
+                    className="mt-0.5 accent-[#D4AF37]"
+                  />
+                  <span>
+                    <strong className="text-white">P2P direct — mode standard</strong>
+                    <span className="mt-1 block text-slate-400">
+                      Les deux membres transfèrent directement entre eux, hors de CORIS.
+                    </span>
+                  </span>
+                </label>
+                <label className="flex cursor-pointer items-start gap-2 text-xs text-slate-200">
+                  <input
+                    type="radio"
+                    name="transactionMode"
+                    value="escrow"
+                    checked={transactionMode === "escrow"}
+                    onChange={() => setTransactionMode("escrow")}
+                    className="mt-0.5 accent-[#D4AF37]"
+                  />
+                  <span>
+                    <strong className="text-white">P2P avec séquestre externe — facultatif</strong>
+                    <span className="mt-1 block text-slate-400">
+                      Pour les montants importants. Le vendeur devra accepter. Le séquestre ne pourra être confié qu'à un représentant dont l'habilitation légale aura été contrôlée et validée. Les fonds seront conservés hors de CORIS.
+                    </span>
+                  </span>
+                </label>
+                {transactionMode === "escrow" && (
+                  <p className="rounded-md border border-amber-500/30 bg-amber-950/20 p-2 text-[11px] text-amber-200">
+                    Si aucun dépositaire légalement habilité n'est disponible dans le pays des deux membres, le transfert avec séquestre restera bloqué. Vous pourrez choisir le P2P direct à la place.
+                  </p>
+                )}
               </div>
 
               <div className="rounded-lg border border-slate-700 bg-[#070D1D] p-3">
