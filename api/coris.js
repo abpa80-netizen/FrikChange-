@@ -38,7 +38,7 @@ const PUBLIC_OFFER_COLUMNS =
   "id, creator_id, exchange_category, source_startup_id, available_amount, sought_asset_type, sought_startup_id, sought_fiat_currency, desired_amount, exchange_rate, country, terms, confirmed_transferable_internal, status, created_at, updated_at";
 
 const PUBLIC_INTERMEDIARY_COLUMNS =
-  "id, user_id, full_name, country, specialty, kyc_verified, status, max_recommended_amount, completed_interventions, created_at";
+  "id, user_id, full_name, country, specialty, kyc_verified, status, custody_authorized, max_recommended_amount, completed_interventions, created_at";
 
 function getSupabaseServerEnv() {
   const url = process.env.SUPABASE_URL || "";
@@ -333,6 +333,7 @@ function redactTransactionForViewer(
           country: intermediary.country,
           specialty: intermediary.specialty,
           kyc_verified: intermediary.kyc_verified,
+          custody_authorized: Boolean(intermediary.custody_authorized),
           status: intermediary.status,
           max_recommended_amount: Number(intermediary.max_recommended_amount || 0),
           completed_interventions: Number(intermediary.completed_interventions || 0),
@@ -341,6 +342,12 @@ function redactTransactionForViewer(
       : null,
     intermediary_required: Boolean(tx.intermediary_required),
     intermediary_trigger_reason: tx.intermediary_trigger_reason || "",
+    transaction_mode: tx.transaction_mode || "direct",
+    escrow_status: tx.escrow_status || "not_requested",
+    escrow_requested_by_buyer: Boolean(tx.escrow_requested_by_buyer),
+    escrow_requested_by_seller: Boolean(tx.escrow_requested_by_seller),
+    escrow_custodian_id: tx.escrow_custodian_id || null,
+    escrow_custodian_accepted: Boolean(tx.escrow_custodian_accepted),
     intermediary_acknowledged_side: tx.intermediary_acknowledged_side || null,
     exchange_category: tx.exchange_category,
     source_startup_id: tx.source_startup_id,
@@ -1068,9 +1075,11 @@ export default async function corisHandler(req, res) {
         recommendationReasons.push("Vigilance de risque détectée");
       }
 
-      // L'accompagnement humain est toujours demandé explicitement par le membre.
-      // CORIS ne reçoit, ne conserve et ne transfère aucun fonds.
-      const intermediaryRequested = req.body?.request_intermediary === true;
+      // Le mode séquestre est facultatif et demandé explicitement par l'acheteur.
+      // Le vendeur devra accepter avant toute affectation d'un dépositaire externe.
+      const transactionMode = req.body?.transaction_mode === "escrow" ? "escrow" : "direct";
+      const escrowRequested = transactionMode === "escrow";
+      const intermediaryRequested = req.body?.request_intermediary === true || escrowRequested;
       const sameCountry = seller?.country && seller.country === currentUser.country;
       const activeIntermediary =
         intermediaryRequested && sameCountry
@@ -1078,7 +1087,7 @@ export default async function corisHandler(req, res) {
               (item) => item.country === seller.country
             ) || null
           : null;
-      const intermediaryRequired = intermediaryRequested;
+      const intermediaryRequired = intermediaryRequested && !escrowRequested;
       const intermediaryReason = [
         ...recommendationReasons,
         ...(intermediaryRequested ? ["Accompagnement demandé par les membres"] : []),
@@ -1112,6 +1121,12 @@ export default async function corisHandler(req, res) {
             intermediary_required: intermediaryRequired,
             intermediary_trigger_reason: intermediaryReason,
             intermediary_acknowledged_side: null,
+            transaction_mode: transactionMode,
+            escrow_status: escrowRequested ? "awaiting_seller_consent" : "not_requested",
+            escrow_requested_by_buyer: escrowRequested,
+            escrow_requested_by_seller: false,
+            escrow_custodian_id: null,
+            escrow_custodian_accepted: false,
             exchange_category: claimedOffer.exchange_category,
             source_startup_id: claimedOffer.source_startup_id,
             source_amount: Number(claimedOffer.available_amount),
@@ -1221,6 +1236,10 @@ export default async function corisHandler(req, res) {
       [sideField]: true,
       updated_at: new Date().toISOString(),
     };
+    if (isSeller && tx.transaction_mode === "escrow") {
+      updateFields.escrow_requested_by_seller = true;
+      updateFields.escrow_status = "awaiting_authorized_custodian";
+    }
     if (otherConfirmed) {
       updateFields.status = "Accord confirmé";
     }
@@ -1263,6 +1282,19 @@ export default async function corisHandler(req, res) {
     const txId = subPath.split("/")[2];
     if (!isValidUuid(txId)) {
       return res.status(400).json({ error: "Identifiant de transaction invalide." });
+    }
+    const { data: currentTx } = await supabase
+      .from("coris_transactions")
+      .select("id, seller_id, buyer_id, transaction_mode, escrow_status, escrow_custodian_accepted")
+      .eq("id", txId)
+      .maybeSingle();
+    if (!currentTx || (currentTx.seller_id !== currentUser.id && currentTx.buyer_id !== currentUser.id)) {
+      return res.status(404).json({ error: "Transaction introuvable ou accès refusé." });
+    }
+    if (currentTx.transaction_mode === "escrow" && currentTx.escrow_status !== "custodian_accepted") {
+      return res.status(409).json({
+        error: "Le transfert est bloqué : les deux membres doivent accepter le séquestre et un dépositaire légalement habilité doit avoir accepté la mission.",
+      });
     }
     const { data: updatedTx, error } = await supabase
       .from("coris_transactions")
