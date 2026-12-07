@@ -1,4 +1,5 @@
 import { createClient } from "@supabase/supabase-js";
+import { verifyCorisCryptoTransfer } from "./coris-crypto-verifier.js";
 
 const UUID_RE =
   /^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$/i;
@@ -2391,32 +2392,54 @@ export default async function corisHandler(req, res) {
 
     let proofRecord;
     if (isCryptoLeg) {
-      const {
-        txid,
-        network,
-        tokenContract,
-        recipientAddress,
-        amountSent,
-        confirmations,
-        note,
-      } = body;
+      const { txid, network, recipientAddress, amountSent, note } = body;
       if (!txid || !network || !recipientAddress || !amountSent) {
         return res.status(400).json({
           error:
-            "Pour un transfert crypto (USDT/USDC), renseignez obligatoirement : TXID, réseau, adresse destinataire et montant.",
+            "Pour un transfert crypto, renseignez le TXID, le réseau, l'adresse destinataire et le montant.",
         });
+      }
+      const expectedRecipient = String(
+        tx.seller_receiving_details?.receiving_target || ""
+      ).trim();
+      if (!expectedRecipient || String(recipientAddress).trim() !== expectedRecipient) {
+        return res.status(400).json({
+          error: "L'adresse destinataire doit correspondre exactement à l'adresse communiquée dans l'accord P2P.",
+        });
+      }
+      if (
+        !Number.isFinite(Number(amountSent)) ||
+        Math.abs(Number(amountSent) - Number(tx.target_amount)) > 0.00000001
+      ) {
+        return res.status(400).json({
+          error: "Le montant déclaré doit correspondre exactement au montant convenu entre les membres.",
+        });
+      }
+
+      const verification = await verifyCorisCryptoTransfer({
+        txid,
+        network,
+        recipientAddress: expectedRecipient,
+        expectedAmount: tx.target_amount,
+        asset: tx.target_asset,
+      });
+      if (verification.status === "rejected") {
+        return res.status(400).json({ error: verification.reason });
       }
       proofRecord = {
         kind: "crypto",
         txid: String(txid).trim(),
-        network: String(network).trim(),
-        tokenContract: String(tokenContract || "Contrat officiel du réseau").trim(),
-        recipientAddress: String(recipientAddress).trim(),
+        network: String(network).trim().toUpperCase(),
+        tokenContract: verification.tokenContract || null,
+        recipientAddress: expectedRecipient,
         amountSent: Number(amountSent),
-        confirmations: Number(confirmations || 0),
+        confirmations: Number(verification.confirmations || 0),
+        verification,
         note: String(note || "").trim(),
         verificationNotice:
-          "Déclaré par l'expéditeur — Vérification indépendante requise sur explorateur blockchain (aucune capture n'est considérée comme preuve vérifiée).",
+          verification.status === "verified"
+            ? "Transfert vérifié automatiquement par CORIS en lecture seule sur le réseau blockchain."
+            : `Vérification blockchain en attente : ${verification.reason}`,
         submittedAt: new Date().toISOString(),
         submittedBy: currentUser.id,
       };
@@ -2449,7 +2472,10 @@ export default async function corisHandler(req, res) {
       .from("coris_transactions")
       .update({
         [proofColumn]: proofRecord,
-        status: "Preuve déposée",
+        status:
+          proofRecord.kind === "crypto" && proofRecord.verification?.status !== "verified"
+            ? "Vérification indépendante"
+            : "Preuve déposée",
         updated_at: new Date().toISOString(),
       })
       .eq("id", txId)
@@ -2492,10 +2518,11 @@ export default async function corisHandler(req, res) {
       });
     }
 
-    const [{ data: tx }, settings] = await Promise.all([
-      supabase.from("coris_transactions").select("*").eq("id", txId).maybeSingle(),
-      getPlatformSettings(supabase),
-    ]);
+    let { data: tx } = await supabase
+      .from("coris_transactions")
+      .select("*")
+      .eq("id", txId)
+      .maybeSingle();
 
     if (!tx) return res.status(404).json({ error: "Transaction introuvable." });
     const isSeller = tx.seller_id === currentUser.id;
@@ -2503,27 +2530,75 @@ export default async function corisHandler(req, res) {
     if (!isSeller && !isBuyer) {
       return res.status(403).json({ error: "Accès refusé." });
     }
+    const isCryptoExchange =
+      tx.exchange_category === "internal_to_external" &&
+      ["USDT", "USDC"].includes(String(tx.target_asset || "").toUpperCase());
+
+    if (isCryptoExchange) {
+      const cryptoProof = tx.buyer_transfer_proof;
+      if (!cryptoProof?.txid) {
+        return res.status(409).json({
+          error: "Le TXID du transfert crypto doit être déposé avant toute confirmation.",
+        });
+      }
+      if (cryptoProof.verification?.status !== "verified") {
+        const verification = await verifyCorisCryptoTransfer({
+          txid: cryptoProof.txid,
+          network: cryptoProof.network,
+          recipientAddress: tx.seller_receiving_details?.receiving_target,
+          expectedAmount: tx.target_amount,
+          asset: tx.target_asset,
+        });
+        if (verification.status !== "verified") {
+          const updatedProof = { ...cryptoProof, verification };
+          await supabase
+            .from("coris_transactions")
+            .update({
+              buyer_transfer_proof: updatedProof,
+              status: "Vérification indépendante",
+              updated_at: new Date().toISOString(),
+            })
+            .eq("id", txId);
+          return res.status(409).json({
+            error: verification.reason || "Le transfert crypto n'est pas encore vérifié.",
+          });
+        }
+        const updatedProof = {
+          ...cryptoProof,
+          tokenContract: verification.tokenContract || cryptoProof.tokenContract,
+          confirmations: Number(verification.confirmations || 0),
+          verification,
+          verificationNotice: "Transfert vérifié automatiquement par CORIS en lecture seule sur le réseau blockchain.",
+        };
+        const { data: refreshedTx, error: refreshError } = await supabase
+          .from("coris_transactions")
+          .update({
+            buyer_transfer_proof: updatedProof,
+            status: "Preuve déposée",
+            updated_at: new Date().toISOString(),
+          })
+          .eq("id", txId)
+          .select("*")
+          .single();
+        if (refreshError) return res.status(500).json({ error: refreshError.message });
+        tx = refreshedTx;
+      }
+    }
+
     if (!["Preuve déposée", "Réception confirmée"].includes(tx.status)) {
       return res.status(409).json({
         error:
-          "La réception ne peut être confirmée qu'après le dépôt d'une preuve de transfert.",
+          "La réception ne peut être confirmée qu'après le dépôt d'une preuve et, pour les cryptos, sa vérification blockchain.",
       });
     }
 
-    // Confirmation atomique dans PostgreSQL (verrou FOR UPDATE) pour éviter
-    // qu'une confirmation simultanée écrase celle de l'autre participant.
-    const requiresIndependent =
-      Boolean(settings.require_independent_verification_crypto) &&
-      tx.exchange_category === "internal_to_external" &&
-      (tx.target_asset === "USDT" || tx.target_asset === "USDC") &&
-      Boolean(tx.intermediary_required);
-
+    // La fonction SQL contrôle elle-même la preuve crypto vérifiée avant clôture.
     const { data: updatedTx, error } = await supabase.rpc(
       "coris_confirm_receipt",
       {
         p_transaction_id: txId,
         p_user_id: currentUser.id,
-        p_require_independent_verification: requiresIndependent,
+        p_require_independent_verification: false,
       }
     );
 
