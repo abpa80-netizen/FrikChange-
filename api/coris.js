@@ -2396,7 +2396,7 @@ export default async function corisHandler(req, res) {
       if (!txid || !network || !amountSent) {
         return res.status(400).json({
           error:
-            "Pour un transfert crypto, renseignez le TXID, le réseau, l'adresse destinataire et le montant.",
+            "Pour un transfert crypto, renseignez le TXID, le réseau et le montant convenu.",
         });
       }
       const expectedRecipient = String(
@@ -2514,7 +2514,7 @@ export default async function corisHandler(req, res) {
     if (verifiedDirectly !== true) {
       return res.status(400).json({
         error:
-          "Vous devez confirmer avoir vérifié la réception réelle directement dans votre application start-up ou compte.",
+          "Vous devez confirmer avoir vérifié la réception réelle directement dans votre compte officiel, application de start-up ou portefeuille externe.",
       });
     }
 
