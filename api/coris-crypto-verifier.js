@@ -82,9 +82,14 @@ async function verifyTron({ txid, recipientAddress, expectedAmount, asset }) {
   const token = TOKENS.TRC20[asset];
   if (!token) return result("rejected", `${asset} n'est pas pris en charge sur TRC20.`);
   const recipientHex = decodeBase58Check(recipientAddress);
+  if (!process.env.TRON_API_KEY) {
+    return result("pending", "Vérification TRON indisponible : configurez TRON_API_KEY côté serveur.");
+  }
   const apiUrl = (process.env.TRON_API_URL || "https://api.trongrid.io").replace(/\/$/, "");
-  const headers = { "Content-Type": "application/json" };
-  if (process.env.TRON_API_KEY) headers["TRON-PRO-API-KEY"] = process.env.TRON_API_KEY;
+  const headers = {
+    "Content-Type": "application/json",
+    "TRON-PRO-API-KEY": process.env.TRON_API_KEY,
+  };
 
   const receipt = await requestJson(`${apiUrl}/walletsolidity/gettransactioninfobyid`, {
     method: "POST",
