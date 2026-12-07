@@ -111,20 +111,18 @@ export default function TransactionsView({
     <div className="space-y-6">
       <div>
         <p className="text-xs font-semibold uppercase tracking-wider text-[#D4AF37]">
-          Espace sécurisé d&apos;exécution
+          Espace de coordination P2P
         </p>
-        <h1 className="mt-1 text-2xl font-bold text-white">Mes transactions</h1>
+        <h1 className="mt-1 text-2xl font-bold text-white">Mes échanges P2P</h1>
         <p className="mt-1 text-xs text-slate-400">
-          CORIS REACTOR ne détient aucun fonds, ne fournit aucun portefeuille de dépôt et
-          n&apos;agit jamais comme séquestre. Vérifiez toujours chaque transfert directement
-          dans l&apos;application de la start-up ou votre portefeuille avant confirmation.
+          Les transferts sont effectués directement entre les membres, en dehors de CORIS REACTOR. La plateforme ne reçoit, ne conserve et ne déplace aucun fonds. Elle sert uniquement à la mise en relation, au suivi des déclarations et des preuves, et à la gestion des signalements. Vérifiez chaque transfert dans votre portefeuille ou votre compte officiel avant de confirmer.
         </p>
       </div>
 
       {transactions.length === 0 ? (
         <div className="rounded-xl border border-dashed border-slate-800 bg-[#0B132B] p-10 text-center">
           <p className="text-sm font-medium text-slate-300">
-            Aucune transaction en cours ou passée.
+            Aucun dossier d'échange en cours ou passé.
           </p>
         </div>
       ) : (
@@ -242,12 +240,12 @@ export default function TransactionsView({
                 <div className="rounded-lg border border-amber-500/30 bg-amber-950/20 p-4 text-xs">
                   <p className="flex items-center gap-2 font-semibold text-amber-300">
                     <Shield className="h-4 w-4" />
-                    Médiation d&apos;un intermédiaire reconnu déclenchée ({selectedTx.intermediary_trigger_reason})
+                    Accompagnement par un représentant demandé ({selectedTx.intermediary_trigger_reason})
                   </p>
                   <p className="mt-1 text-slate-300">
                     {selectedTx.intermediary
                       ? `Intermédiaire assigné : ${selectedTx.intermediary.full_name} (${selectedTx.intermediary.country}).`
-                      : "Aucun intermédiaire actif disponible automatiquement ; un administrateur peut en assigner un."}
+                      : "Aucun représentant disponible pour le moment. L'administration peut examiner la demande."}
                   </p>
                   <p className="mt-1 text-[11px] text-slate-400">
                     Garde-fou : un intermédiaire ne peut jamais valider unilatéralement les deux côtés de la transaction.
