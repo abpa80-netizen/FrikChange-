@@ -3315,6 +3315,21 @@ export default async function corisHandler(req, res) {
         updates.intermediary_id = intermediary_id || null;
       }
       if (status && TRANSACTION_STATUSES.includes(status)) {
+        if (status === "Terminée") {
+          const isCryptoExchange =
+            currentTx.exchange_category === "internal_to_external" &&
+            ["USDT", "USDC"].includes(String(currentTx.target_asset || "").toUpperCase());
+          if (
+            !currentTx.seller_received_confirmed ||
+            !currentTx.buyer_received_confirmed ||
+            (isCryptoExchange &&
+              currentTx.buyer_transfer_proof?.verification?.status !== "verified")
+          ) {
+            return res.status(409).json({
+              error: "Clôture administrative refusée : les deux confirmations des membres sont requises et tout transfert crypto doit être vérifié sur la blockchain.",
+            });
+          }
+        }
         updates.status = status;
       }
 
