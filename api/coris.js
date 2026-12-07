@@ -1082,7 +1082,7 @@ export default async function corisHandler(req, res) {
       const intermediaryRequested = req.body?.request_intermediary === true || escrowRequested;
       const sameCountry = seller?.country && seller.country === currentUser.country;
       const activeIntermediary =
-        intermediaryRequested && sameCountry
+        intermediaryRequested && !escrowRequested && sameCountry
           ? (activeIntermediaries || []).find(
               (item) => item.country === seller.country
             ) || null
