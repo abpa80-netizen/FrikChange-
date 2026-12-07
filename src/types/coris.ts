@@ -96,26 +96,12 @@ export interface TransferProof {
   kind: "crypto" | "startup_internal" | "fiat";
   txid?: string;
   network?: string;
-  tokenContract?: string;
   recipientAddress?: string;
-  confirmations?: number;
   reference?: string;
   channel?: string;
   amountSent: number;
   note?: string;
   verificationNotice: string;
-  verification?: {
-    status: "verified" | "pending" | "rejected";
-    reason: string;
-    checkedAt: string;
-    network?: string;
-    asset?: string;
-    tokenContract?: string;
-    confirmations?: number;
-    requiredConfirmations?: number;
-    finality?: string;
-    chainId?: number;
-  };
   submittedAt: string;
   submittedBy: string;
 }
@@ -201,7 +187,6 @@ export interface PlatformSettings {
   intermediary_amount_threshold: number;
   intermediary_min_tx_threshold: number;
   max_unverified_amount: number;
-  require_independent_verification_crypto?: boolean;
   commissions_enabled: boolean;
   commission_rate_percent: number;
   maintenance_mode: boolean;
