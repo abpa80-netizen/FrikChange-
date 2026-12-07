@@ -1,6 +1,7 @@
 export type UserRole = "member" | "intermediary" | "admin" | "super_admin";
 export type KycStatus = "unverified" | "pending" | "verified" | "rejected";
 export type ExchangeCategory = "internal_to_internal" | "internal_to_external";
+export type TransactionMode = "direct" | "escrow";
 export type SoughtAssetType = "STARTUP" | "USDT" | "USDC" | "FIAT";
 
 export type TransactionStatus =
@@ -114,6 +115,7 @@ export interface CorisIntermediary {
   country: string;
   specialty: string;
   kyc_verified: boolean;
+  custody_authorized?: boolean;
   status: "pending" | "active" | "suspended";
   max_recommended_amount: number;
   completed_interventions: number;
@@ -132,6 +134,12 @@ export interface CorisTransaction {
   intermediary?: CorisIntermediary | null;
   intermediary_required: boolean;
   intermediary_trigger_reason: string;
+  transaction_mode: TransactionMode;
+  escrow_status: string;
+  escrow_requested_by_buyer: boolean;
+  escrow_requested_by_seller: boolean;
+  escrow_custodian_id?: string | null;
+  escrow_custodian_accepted: boolean;
   intermediary_acknowledged_side?: "seller" | "buyer" | null;
   exchange_category: ExchangeCategory;
   source_startup_id: string;
