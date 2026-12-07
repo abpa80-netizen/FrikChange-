@@ -266,9 +266,82 @@ export default function TransactionsView({
                       ? "Le dépositaire légalement habilité a accepté la mission. Les modalités et transferts de fonds se déroulent hors de CORIS."
                       : "Le statut du séquestre est en cours de traitement."}
                   </p>
+                  <div className="grid gap-2 sm:grid-cols-2 text-[11px] text-slate-300">
+                    <p>Dépôt du vendeur : {selectedTx.escrow_seller_deposit_confirmed ? "Déclaré reçu" : "En attente"}</p>
+                    <p>Dépôt de l'acheteur : {selectedTx.escrow_buyer_deposit_confirmed ? "Déclaré reçu" : "En attente"}</p>
+                    <p>Accord de libération vendeur : {selectedTx.escrow_seller_release_approved ? "Donné" : "En attente"}</p>
+                    <p>Accord de libération acheteur : {selectedTx.escrow_buyer_release_approved ? "Donné" : "En attente"}</p>
+                    <p className="sm:col-span-2">Libération par le dépositaire : {selectedTx.escrow_released_by_custodian ? "Déclarée exécutée" : "Non déclarée"}</p>
+                  </div>
                   <p className="text-[11px] text-slate-400">
-                    CORIS ne reçoit, ne conserve, ne bloque et ne libère aucun fonds. Le statut affiché est un suivi déclaratif.
+                    CORIS ne reçoit, ne conserve, ne bloque et ne libère aucun fonds. Le statut affiché est un suivi déclaratif. Les confirmations du dépositaire ne constituent pas une vérification indépendante de CORIS.
                   </p>
+                  {selectedTx.intermediary?.user_id === user.id && selectedTx.escrow_custodian_accepted && (
+                    <div className="flex flex-wrap gap-2">
+                      {selectedTx.seller_transfer_proof && !selectedTx.escrow_seller_deposit_confirmed && (
+                        <button
+                          type="button"
+                          disabled={busy}
+                          onClick={() => runAction(
+                            `/transactions/${selectedTx.id}/escrow-action`,
+                            { action: "confirm_seller_deposit" },
+                            "Dépôt du vendeur déclaré reçu hors de CORIS."
+                          )}
+                          className="rounded border border-amber-400/40 px-3 py-2 text-amber-200 disabled:opacity-40"
+                        >
+                          Déclarer le dépôt du vendeur reçu
+                        </button>
+                      )}
+                      {selectedTx.buyer_transfer_proof && !selectedTx.escrow_buyer_deposit_confirmed && (
+                        <button
+                          type="button"
+                          disabled={busy}
+                          onClick={() => runAction(
+                            `/transactions/${selectedTx.id}/escrow-action`,
+                            { action: "confirm_buyer_deposit" },
+                            "Dépôt de l'acheteur déclaré reçu hors de CORIS."
+                          )}
+                          className="rounded border border-amber-400/40 px-3 py-2 text-amber-200 disabled:opacity-40"
+                        >
+                          Déclarer le dépôt de l'acheteur reçu
+                        </button>
+                      )}
+                      {selectedTx.escrow_seller_release_approved &&
+                        selectedTx.escrow_buyer_release_approved &&
+                        !selectedTx.escrow_released_by_custodian && (
+                          <button
+                            type="button"
+                            disabled={busy}
+                            onClick={() => runAction(
+                              `/transactions/${selectedTx.id}/escrow-action`,
+                              { action: "confirm_release" },
+                              "Libération déclarée exécutée par le dépositaire externe."
+                            )}
+                            className="rounded bg-[#D4AF37] px-3 py-2 font-bold text-[#070D1D] disabled:opacity-40"
+                          >
+                            Confirmer la libération externe
+                          </button>
+                        )}
+                    </div>
+                  )}
+                  {(selectedTx.seller_id === user.id || selectedTx.buyer_id === user.id) &&
+                    selectedTx.escrow_seller_deposit_confirmed &&
+                    selectedTx.escrow_buyer_deposit_confirmed &&
+                    ((selectedTx.seller_id === user.id && !selectedTx.escrow_seller_release_approved) ||
+                     (selectedTx.buyer_id === user.id && !selectedTx.escrow_buyer_release_approved)) && (
+                      <button
+                        type="button"
+                        disabled={busy}
+                        onClick={() => runAction(
+                          `/transactions/${selectedTx.id}/escrow-action`,
+                          { action: "approve_release" },
+                          "Votre accord de libération a été enregistré."
+                        )}
+                        className="rounded-lg bg-[#D4AF37] px-3 py-2 font-bold text-[#070D1D] disabled:opacity-40"
+                      >
+                        Autoriser la libération des fonds
+                      </button>
+                    )}
                   {selectedTx.escrow_status === "awaiting_custodian_acceptance" &&
                     selectedTx.intermediary?.user_id === user.id && (
                       <button
