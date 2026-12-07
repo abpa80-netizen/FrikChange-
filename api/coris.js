@@ -1357,16 +1357,44 @@ export default async function corisHandler(req, res) {
     }
     const { data: currentTx } = await supabase
       .from("coris_transactions")
-      .select("id, seller_id, buyer_id, transaction_mode, escrow_status, escrow_custodian_accepted")
+      .select("id, seller_id, buyer_id, transaction_mode, escrow_status, escrow_custodian_accepted, escrow_custodian_id")
       .eq("id", txId)
       .maybeSingle();
     if (!currentTx || (currentTx.seller_id !== currentUser.id && currentTx.buyer_id !== currentUser.id)) {
       return res.status(404).json({ error: "Transaction introuvable ou accès refusé." });
     }
-    if (currentTx.transaction_mode === "escrow" && currentTx.escrow_status !== "custodian_accepted") {
-      return res.status(409).json({
-        error: "Le transfert est bloqué : les deux membres doivent accepter le séquestre et un dépositaire légalement habilité doit avoir accepté la mission.",
-      });
+    if (currentTx.transaction_mode === "escrow") {
+      if (currentTx.escrow_status !== "custodian_accepted" || !currentTx.escrow_custodian_id) {
+        return res.status(409).json({
+          error: "Le transfert est bloqué : les deux membres doivent accepter le séquestre et un dépositaire légalement habilité doit avoir accepté la mission.",
+        });
+      }
+      const { data: custodian } = await supabase
+        .from("coris_intermediaries")
+        .select("id, country, status, kyc_verified, custody_authorized, custody_authorization_country, custody_authorization_valid_until, custody_authorization_verified_by")
+        .eq("id", currentTx.escrow_custodian_id)
+        .maybeSingle();
+      const { data: parties } = await supabase
+        .from("coris_profiles")
+        .select("id, country")
+        .in("id", [currentTx.seller_id, currentTx.buyer_id]);
+      const sameCountry = parties?.length === 2 && parties[0].country === parties[1].country && parties[0].country === custodian?.country;
+      const authorizationCurrent = !custodian?.custody_authorization_valid_until ||
+        custodian.custody_authorization_valid_until >= new Date().toISOString().slice(0, 10);
+      if (
+        !custodian ||
+        custodian.status !== "active" ||
+        !custodian.kyc_verified ||
+        !custodian.custody_authorized ||
+        !custodian.custody_authorization_verified_by ||
+        custodian.custody_authorization_country !== custodian.country ||
+        !authorizationCurrent ||
+        !sameCountry
+      ) {
+        return res.status(409).json({
+          error: "Le dépositaire ne remplit plus les conditions d'habilitation ou de pays. Le transfert est bloqué.",
+        });
+      }
     }
     const { data: updatedTx, error } = await supabase
       .from("coris_transactions")
@@ -2494,10 +2522,15 @@ export default async function corisHandler(req, res) {
           }
           const { data: currentInter } = await supabase
             .from("coris_intermediaries")
-            .select("country")
+            .select("country, status, kyc_verified")
             .eq("id", interId)
             .maybeSingle();
-          if (!currentInter || authCountry !== currentInter.country) {
+          if (
+            !currentInter ||
+            authCountry !== currentInter.country ||
+            currentInter.status !== "active" ||
+            !currentInter.kyc_verified
+          ) {
             return res.status(400).json({ error: "Le pays de l'habilitation doit correspondre au pays du représentant." });
           }
           if (expiry && expiry < new Date().toISOString().slice(0, 10)) {
