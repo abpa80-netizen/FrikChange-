@@ -1040,8 +1040,7 @@ export default async function corisHandler(req, res) {
           .from("coris_intermediaries")
           .select(PUBLIC_INTERMEDIARY_COLUMNS)
           .eq("status", "active")
-          .eq("kyc_verified", true)
-          .limit(1),
+          .eq("kyc_verified", true),
         getPlatformSettings(supabase),
       ]);
 
