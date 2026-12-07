@@ -2410,6 +2410,19 @@ export default async function corisHandler(req, res) {
               error: "Clôture administrative refusée : les confirmations des deux membres sont obligatoires.",
             });
           }
+          if (
+            currentTx.transaction_mode === "escrow" &&
+            (
+              currentTx.escrow_status !== "released" ||
+              !currentTx.escrow_released_by_custodian ||
+              !currentTx.escrow_seller_release_approved ||
+              !currentTx.escrow_buyer_release_approved
+            )
+          ) {
+            return res.status(409).json({
+              error: "Clôture administrative refusée : le dépositaire doit avoir déclaré la libération après l'accord des deux membres.",
+            });
+          }
         }
         updates.status = status;
       }
